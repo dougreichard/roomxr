@@ -52,6 +52,8 @@ const at = (u, v) => buttons.findIndex(b => { const x = u * 800, y = (1 - v) * 5
 
 const kit = new RoomKit({
   panelCanvas: canvas,
+  planes: qs.has('planes'),
+  panelCurve: qs.has('curved'),   // ?curved: the panel bends round your head (a cylinder layer on Quest)   // ?planes: ask for the room's tables (Quest asks the player to allow spatial data)
   onPanelClick: (u, v) => { const i = at(u, v); if (i >= 0) { tone(880, 0.08, 'triangle', 0.1, 1.2); buttons[i].act(); } },
   onPanelHover: (u, v) => { const i = u == null ? -1 : at(u, v); if (i !== hoverAt) { hoverAt = i; drawPanel(); } },
 });

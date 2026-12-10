@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
 const WIN = process.platform === 'win32';
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -47,7 +48,7 @@ async function roomServer(port) {
     fs.mkdirSync(cache, { recursive: true });
     const shim = path.join(cache, 'iwer-shim.js');
     fs.writeFileSync(shim, 'const I = globalThis.IWER; export const { XRRigidTransform, XRSemanticLabels, NativePlane, NativeMesh } = I; export default I;');
-    const esbuild = await import(req.resolve('esbuild'));
+    const esbuild = await import(pathToFileURL(req.resolve('esbuild')).href);
     await esbuild.build({ entryPoints: [path.join(semDir, 'build/es/index.js')], bundle: true, format: 'esm', platform: 'browser', outfile: out,
       alias: { iwer: shim }, define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' }, logLevel: 'error', minify: true });
   }

@@ -22,6 +22,7 @@ It came out of a party-game server where 3+ Quests play together in a living roo
 | `mergeStatic` | Merges static scenery that shares a material into one mesh per material, so hundreds of small pieces become a handful of draw calls. |
 | `tone`, `noise` | Synth sound effects on one shared AudioContext with one volume. |
 | `Vignette` | Comfort: darkens the edges of the view while the sticks slide or turn you. On by default (`comfort: false` turns it off). |
+| `CourtAnchor`, `RoomPlanes` | The real room: a persistent anchor that brings the court back on the floor tapes next session, and detected planes for putting a game on a real table. RoomKit uses both; see [The court](#the-court-and-co-location). |
 | `roomxr/testing`, `roomxr-check` | **CI for WebXR:** a headless emulated Quest 3 (Meta's IWER in headless Chrome, driven over DevTools) and scripted wearers that move the head and hands and press buttons. See [Testing](#testing). |
 
 ## Quick start
@@ -64,6 +65,12 @@ The demo in [`examples/index.html`](examples/index.html) has a figure that copie
 
 Every headset has its own idea of where the floor origin is. To share one room, put two pieces of tape on the floor about 2 m apart. Each player calls `kit.startMarking()` and touches tape 1, then tape 2, with a fingertip or controller (pinch or trigger). The court's origin is then halfway between the tapes, with +x pointing from tape 1 to tape 2, on every headset. Anything you place in `kit.court`, and every pose from `kit.headPose()` or `kit.hands[i].pos`, is in that shared frame. A server can check hits against streamed poses directly.
 
+**Remembered tapes.** After marking, the kit anchors the court with a persistent anchor (`anchors: true`, the default). Next session on the same headset it comes back on the tapes with no marking, and `kit.alignNote` says so. Choosing quick setup or marking again replaces it; `kit.forgetTapes()` deletes it.
+
+**Real tables.** Start with `new RoomKit({ planes: true })` and call `kit.setTableTop(0.75)` from a table game (0.75 m being the height the game draws its tabletop at). In passthrough with quick setup, the court moves onto the nearest detected table, preferring one near that height, and up or down so the game's top meets the real one. `kit.table` says which table, or null. Quest asks the player to allow spatial data the first time, so only ask for planes in games that use a table.
+
+**Curved panel.** `panelCurve: true` bends the panel round your head, so its edges are as near as its middle. It's a WebXR cylinder layer where the headset has them, and a textured arc elsewhere; rays hit the arc either way.
+
 Without tapes, `kit.placeQuick(side)` puts the court in front of the wearer. Side 0 or 1 says which half they stand on.
 
 ## Testing
@@ -103,11 +110,9 @@ The emulator checks logic, input and rendering, not comfort or frame timing: tes
 
 ## Status
 
-roomxr 0.1 is extracted from a 25-game shared-headset party server. That code passes in Meta's IWER emulator, but on-headset testing is only starting. The avatar driver and actions are new in this package. The avatar driver and merging have unit tests, and the demo passes a scripted emulator check (grab, throw, panel, walking). Expect rough edges on real hardware. Planned next:
+roomxr 0.1 is extracted from a 25-game shared-headset party server. That code passes in Meta's IWER emulator, but on-headset testing is only starting. The avatar driver and actions are new in this package. The avatar driver and merging have unit tests, and the demo passes scripted emulator checks: grab, throw, panel and walking; remembered tapes and tables in a furnished room; the curved panel. Expect rough edges on real hardware. Planned next:
 
-- persistent anchors, so the floor-tape alignment survives a restart
-- plane detection, so tabletop games snap to a real table
-- cylinder layers for curved panels
+- testing anchors, tables and the cylinder layer on a real Quest (the emulator has anchors and planes, but no layers)
 
 Issues and pull requests are welcome.
 

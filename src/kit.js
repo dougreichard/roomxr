@@ -13,8 +13,25 @@
 // - A per-frame cost meter (draw calls, triangles, live textures) for budgets and leak checks.
 import * as THREE from 'three';
 import { Vignette } from './vignette.js';
+import { CourtAnchor, RoomPlanes } from './room.js';
 
 const PANEL_H = 0.62;   // panel height in metres
+const PANEL_DIST = 0.75;   // how far ahead of your eyes it floats
+
+/** A w x h arc of a cylinder of radius r, facing +z, its middle at the origin and its axis r ahead on +z. */
+function arcGeometry(w, h, r, segs = 32) {
+  const half = w / r / 2, pos = [], uv = [], idx = [];
+  for (let i = 0; i <= segs; i++) {
+    const a = -half + (2 * half * i) / segs, x = r * Math.sin(a), z = r * (1 - Math.cos(a));
+    pos.push(x, -h / 2, z, x, h / 2, z); uv.push(i / segs, 0, i / segs, 1);
+    if (i) { const k = 2 * i; idx.push(k - 2, k, k - 1, k - 1, k, k + 1); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
 
 export class RoomKit {
   /**
@@ -25,12 +42,16 @@ export class RoomKit {
    * @param {(dy:number) => void} [o.onPanelScroll] thumbstick up/down while pointing at the panel
    * @param {'auto'|number} [o.fitMode] room fit: 'auto' (from the boundary) or a fixed scale 0.25..1
    * @param {boolean} [o.layers] use a WebXR quad layer for the panel when possible (default true)
+   * @param {boolean|number} [o.panelCurve] curve the panel round your head (true, or a radius in metres);
+   *   drawn as a WebXR cylinder layer when the headset has them
+   * @param {boolean} [o.anchors] remember the floor tapes between sessions with a persistent anchor (default true)
+   * @param {boolean} [o.planes] detect the room's planes, for setTableTop() (Quest asks the player first; default false)
    * @param {string} [o.storageKey] localStorage prefix for remembered settings (default 'roomxr')
    * @param {boolean|number} [o.comfort] darken the view's edges during stick walking and snap turns
    *   (default true; a number 0..1 sets how dark)
    */
   constructor(o = {}) {
-    this.o = { layers: true, storageKey: 'roomxr', comfort: true, ...o };
+    this.o = { layers: true, storageKey: 'roomxr', comfort: true, anchors: true, planes: false, ...o };
     this.align = { mode: null, step: 0, m1: null };
     this.listeners = new Set();
     this.hands = [0, 1].map(() => ({ pos: new THREE.Vector3(), prev: new THREE.Vector3(), vel: new THREE.Vector3(), ok: false, src: null, first: true, hist: [] }));
@@ -78,7 +99,7 @@ export class RoomKit {
     this.ar = kind === 'ar';
     const session = peek ? this.peekSession() : await navigator.xr.requestSession(this.ar ? 'immersive-ar' : 'immersive-vr', {
       requiredFeatures: ['local-floor'],
-      optionalFeatures: ['hand-tracking', 'bounded-floor', ...(this.o.layers ? ['layers'] : [])],
+      optionalFeatures: ['hand-tracking', 'bounded-floor', ...(this.o.layers ? ['layers'] : []), ...(this.o.anchors ? ['anchors'] : []), ...(this.o.planes ? ['plane-detection'] : [])],
     });
     const renderer = this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(1);
@@ -148,6 +169,19 @@ export class RoomKit {
     scene.add(this.reticle);
     this.markers = [];
 
+    // The real room: floor tapes remembered from last time (anchors), and tables (planes, when asked for).
+    if (!peek && this.o.anchors) {
+      this.courtAnchor = new CourtAnchor(this, { key: `${this.o.storageKey}:anchor`, onRestore: () => {
+        this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() };
+        this.alignNote = 'Floor tapes remembered from last time.';
+        this.clearMarkers(); this.onAlignChange?.();
+      } });
+      this.courtAnchor.restore();
+    }
+    if (!peek && this.o.planes) {
+      this.planes = new RoomPlanes(this);
+      this.planes.onChange = () => { if (this.tableTop != null && !this.table && this.align.mode === 'quick') this.quickPlace(this.side ?? null); };
+    }
     if (this.o.comfort) this.vignette = new Vignette(this, { strength: typeof this.o.comfort === 'number' ? this.o.comfort : 0.85 });
 
     let last = performance.now();
@@ -174,6 +208,8 @@ export class RoomKit {
       renderer.domElement.remove();
       this.session = null;
       this.vignette?.dispose(); this.vignette = null;
+      this.courtAnchor?.dispose(); this.courtAnchor = null;
+      this.planes?.dispose(); this.planes = null; this.table = null;
       this.floorSpace = null; this.seatLift = 0;
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
       this.onEnd?.();
@@ -247,7 +283,11 @@ export class RoomKit {
     if (!c) return;
     this.panelTex = new THREE.CanvasTexture(c);
     this.panelTex.colorSpace = THREE.SRGBColorSpace;
-    this.panel = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_H * c.width / c.height, PANEL_H), new THREE.MeshBasicMaterial({ map: this.panelTex, transparent: true }));
+    const w = PANEL_H * c.width / c.height;
+    // Curved (panelCurve): an arc of a cylinder around your head, so its edges are as near as its middle.
+    // The mesh is the same arc, so rays hit what you see, with or without a cylinder layer.
+    this.curveR = this.o.panelCurve ? (typeof this.o.panelCurve === 'number' ? this.o.panelCurve : PANEL_DIST) : 0;
+    this.panel = new THREE.Mesh(this.curveR ? arcGeometry(w, PANEL_H, this.curveR) : new THREE.PlaneGeometry(w, PANEL_H), new THREE.MeshBasicMaterial({ map: this.panelTex, transparent: true, side: THREE.DoubleSide }));
     this.scene.add(this.panel);
     this.placePanel(true);
     if (!peek) this.setupQuad(session);
@@ -263,24 +303,29 @@ export class RoomKit {
       const xr = this.renderer.xr, base = xr.getBaseLayer?.();
       if (!this.o.layers || typeof XRProjectionLayer === 'undefined' || !(base instanceof XRProjectionLayer)) return;
       const binding = xr.getBinding?.();
-      if (!binding?.createQuadLayer) return;
-      const c = this.o.panelCanvas, w = PANEL_H * c.width / c.height;
-      this.quad = binding.createQuadLayer({ space: xr.getReferenceSpace(), viewPixelWidth: c.width, viewPixelHeight: c.height, width: w / 2, height: PANEL_H / 2, layout: 'mono' });
+      const c = this.o.panelCanvas, w = PANEL_H * c.width / c.height, r = this.curveR;
+      if (r && binding?.createCylinderLayer) {
+        this.quad = binding.createCylinderLayer({ space: xr.getReferenceSpace(), viewPixelWidth: c.width, viewPixelHeight: c.height, layout: 'mono', radius: r, centralAngle: w / r, aspectRatio: w / PANEL_H });
+      } else {
+        if (!binding?.createQuadLayer || r) return;   // curved without cylinder layers: the textured arc
+        this.quad = binding.createQuadLayer({ space: xr.getReferenceSpace(), viewPixelWidth: c.width, viewPixelHeight: c.height, width: w / 2, height: PANEL_H / 2, layout: 'mono' });
+      }
       this.quadBase = base; this.quadOn = false; this.quadDirty = true;
-      this.panel.material = new THREE.MeshBasicMaterial({ map: this.panelTex, alphaTest: 0.5, transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.ZeroFactor });
+      this.panel.material = new THREE.MeshBasicMaterial({ map: this.panelTex, alphaTest: 0.5, transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.ZeroFactor, side: THREE.DoubleSide });
       this.layered = true;
     } catch (e) { console.warn('roomxr: quad layer', e); this.quad = null; }
   }
   dropQuad() {
     try { this.session?.updateRenderState({ layers: [this.quadBase] }); } catch {}
     this.quad = null; this.layered = false;
-    this.panel.material = new THREE.MeshBasicMaterial({ map: this.panelTex, transparent: true });
+    this.panel.material = new THREE.MeshBasicMaterial({ map: this.panelTex, transparent: true, side: THREE.DoubleSide });
   }
   drawQuad(frame) {
     const on = !!this.panel.visible;
     if (on !== this.quadOn) { this.quadOn = on; this.session.updateRenderState({ layers: on ? [this.quad, this.quadBase] : [this.quadBase] }); }
     if (!on) return;
-    const p = this.panel.position, q = this.panel.quaternion;
+    const q = this.panel.quaternion;
+    const p = this.curveR ? new THREE.Vector3(0, 0, this.curveR).applyQuaternion(q).add(this.panel.position) : this.panel.position;   // a cylinder layer is placed by its axis
     this.quad.transform = new XRRigidTransform({ x: p.x, y: p.y, z: p.z }, { x: q.x, y: q.y, z: q.z, w: q.w });
     if (!this.quadDirty && !this.quad.needsRedraw) return;
     const gl = this.renderer.getContext(), sub = this.renderer.xr.getBinding().getSubImage(this.quad, frame), c = this.o.panelCanvas;
@@ -299,7 +344,7 @@ export class RoomKit {
     this.panel.visible = this.panelOpen;
     if (!this.panelOpen) return;
     const { head, fwd } = this.headFlat();
-    const want = head.clone().addScaledVector(fwd, 0.75); want.y = head.y - 0.15;
+    const want = head.clone().addScaledVector(fwd, PANEL_DIST); want.y = head.y - 0.15;
     if (snap || this.panel.position.distanceTo(want) > 0.6) this.panel.position.copy(want);
     else this.panel.position.lerp(want, Math.min(1, dt * 1.5));
     this.panel.lookAt(head.x, this.panel.position.y, head.z);
@@ -343,7 +388,7 @@ export class RoomKit {
       else {
         const a = this.align.m1, b = p.clone();
         if (a.distanceTo(b) < 0.5) { this.align.step = 1; this.clearMarkers(); this.alignNote = 'The tapes need to be at least half a metre apart. Try again.'; }
-        else { this.setFrame(a, b); this.align.step = 0; this.alignNote = ''; setTimeout(() => this.clearMarkers(), 1500); }
+        else { this.setFrame(a, b); this.align.step = 0; this.alignNote = ''; this.courtAnchor?.save(); setTimeout(() => this.clearMarkers(), 1500); }
       }
       this.onAlignChange?.();
     }
@@ -358,9 +403,11 @@ export class RoomKit {
 
   // ---------- the court frame ----------
   /** Start marking the two floor tapes (the next two trigger pulls or pinches on the floor). */
-  startMarking() { this.align = { mode: 'marks', step: 1, m1: null }; this.clearMarkers(); this.onAlignChange?.(); }
+  startMarking() { this.courtAnchor?.drop(); if (this.seatLift) this.setSeated(false); this.align = { mode: 'marks', step: 1, m1: null }; this.clearMarkers(); this.onAlignChange?.(); }
+  /** Forget the floor tapes saved on this headset (they come back by themselves next session otherwise). */
+  forgetTapes() { this.courtAnchor?.drop(true); }
   /** Quick setup: the court in front of you, for side (null, 0 = facing +z... see quickPlace). */
-  useQuickSetup(side = this.side ?? null) { this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.onAlignChange?.(); }
+  useQuickSetup(side = this.side ?? null) { this.courtAnchor?.drop(); this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.onAlignChange?.(); }
 
   /** The court from two floor points: origin halfway between, +x from a to b. */
   setFrame(a, b) {
@@ -385,7 +432,27 @@ export class RoomKit {
       const f = this.fit, c = this.court.localToWorld(new THREE.Vector3((f.x0 + f.x1) / 2, 0, (f.z0 + f.z1) / 2));
       this.court.position.x += mid.x - c.x; this.court.position.z += mid.z - c.z;
       this.court.updateMatrixWorld(true);
-    }
+    }    this.onTable();
+  }
+  /**
+   * Table games: put the court on a real table. top is the court-frame height the game draws its tabletop at;
+   * quick setup then moves the court onto the nearest detected table (start with { planes: true }), lifted or
+   * lowered so the game's top meets the real one. null turns it off. Passthrough only; this.table says which.
+   */
+  setTableTop(top) {
+    this.tableTop = top; this.table = null;
+    if (top == null && this.court) { this.court.position.y = 0; this.court.updateMatrixWorld(true); }
+    if (this.align.mode === 'quick') this.quickPlace(this.side ?? null);
+  }
+  onTable() {
+    if (this.tableTop == null) return;
+    const hit = this.ar && this.planes?.findTable(this.court.position.clone(), { height: this.tableTop });
+    const was = this.table;
+    this.table = hit ? hit.table : null;
+    if (hit) this.court.position.set(hit.at.x, hit.table.y - this.tableTop * this.court.scale.y, hit.at.z);
+    else this.court.position.y = 0;
+    this.court.updateMatrixWorld(true);
+    if (!!was !== !!this.table) this.onAlignChange?.();
   }
   /** quickPlace, choosing quick setup if nobody chose a setup yet. */
   placeQuick(side = null) {

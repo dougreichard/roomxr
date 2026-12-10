@@ -16,7 +16,8 @@
     "./pose": "./src/pose.js",
     "./merge": "./src/merge.js",
     "./vignette": "./src/vignette.js",
-    "./testing": "./testing/headset.js"
+    "./testing": "./testing/headset.js",
+    "./room": "./src/room.js"
   },
   "files": [
     "src",
@@ -46,10 +47,12 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "three": ">=0.160.0",
-    "iwer": ">=2.9.0"
+    "iwer": ">=2.9.0",
+    "three": ">=0.160.0"
   },
   "devDependencies": {
+    "@iwer/sem": "^2.9.2",
+    "esbuild": "^0.28.2",
     "iwer": "^2.9.2",
     "three": "^0.187.0"
   },
