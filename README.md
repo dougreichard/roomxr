@@ -108,7 +108,9 @@ The emulator checks logic, input and rendering, not comfort or frame timing: tes
 - **Reserved gesture:** Meta keeps "palm toward your face + pinch" for its system menu. None of the built-in gestures use it.
 - **Avatars:** Meta's own Avatars SDK is native-only (Unity and Unreal). On the web, bring a rigged glTF, or use `mannequin()`.
 - **Refresh rate:** `kit.start({ frameRate: 90 })` asks for 90 Hz when the headset allows it. three.js already applies full fixed foveation by default; `kit.start({ foveation })` changes it.
-- **Seated play:** `kit.setSeated(true)` measures the seated head and lifts the view to standing eye height by offsetting the reference space, so the scene needs no changes. It returns the lift; pass it back as `kit.start({ seated })` next session. `kit.setSeated(false)` stands you back up.
+- **Seated play:** `kit.setSeated(true)` measures the seated head and lifts the view to standing eye height by offsetting the reference space, so the scene needs no changes. It returns the lift; pass it back as `kit.start({ seated })` next session. `kit.setSeated(false)` stands you back up. In passthrough the lift would sink a floor-standing scene into the real floor, so there it applies only while `kit.seatable` is true (a cockpit, a tabletop); set it and call `kit.syncSeat()`. In VR it always applies.
+- **Hands and the panel:** bare hands get a pointer ray while the panel is up, and a dot marks where any ray meets it. Pinch (or pull the trigger) and drag up or down to scroll it through `onPanelScroll`; a press lands where the pinch began, because pinching jerks the ray. Quest Browser never sends `squeeze` for tracked hands, so a fist can't open the panel: use a `WristButton`.
+- **Comfort:** `kit.setComfort('off' | 'light' | 'on')` (or a strength 0..1) changes the vignette while playing. Offer it as a setting.
 
 ## Status
 

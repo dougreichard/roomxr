@@ -33,6 +33,9 @@ function arcGeometry(w, h, r, segs = 32) {
   return g;
 }
 
+/** How far (as a share of the panel's height, about 4 cm) a pinch must travel to scroll instead of press. */
+const DRAG_SLOP = 0.065;
+
 export class RoomKit {
   /**
    * @param {object} [o]
@@ -94,6 +97,7 @@ export class RoomKit {
    */
   async start(o = {}) {
     const peek = o.peek || null;
+    this.peeking = !!peek;
     const kind = o.mode ?? (peek ? 'vr' : await RoomKit.supported());
     if (!kind) throw new Error('This browser has no immersive WebXR');
     this.ar = kind === 'ar';
@@ -145,6 +149,10 @@ export class RoomKit {
     this.setupPanel(session, !!peek);
 
     this.raycaster = new THREE.Raycaster();
+    this.drags = [null, null];
+    // Where a ray meets the panel: a small dot, for bare hands most of all (their pointing is less exact).
+    this.cursor = new THREE.Mesh(new THREE.CircleGeometry(0.006, 16), new THREE.MeshBasicMaterial({ color: 0xffd27a, depthTest: false, transparent: true }));
+    this.cursor.renderOrder = 30; this.cursor.visible = false; scene.add(this.cursor);
     this.rays = [0, 1].map(i => {
       const c = renderer.xr.getController(i);
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
@@ -153,11 +161,19 @@ export class RoomKit {
       line.visible = !peek;
       c.add(line);
       c.userData.line = line;
-      c.addEventListener('connected', (e) => { this.hands[i].src = e.data; line.visible = !e.data.hand; });
+      c.addEventListener('connected', (e) => { this.hands[i].src = e.data; });
       c.addEventListener('disconnected', () => { this.hands[i].src = null; this.hands[i].ok = false; });
-      c.addEventListener('select', () => this.onSelect(i));
-      // Bare hands have no buttons: a grab toggles the panel, unless the game grabs (grabMode).
-      c.addEventListener('squeeze', () => { if (this.grabMode || !this.hands[i].src?.hand) return; this.togglePanel(); });
+      // Pinch (or trigger) on the panel and drag up or down to scroll it. Anything short of a real drag is a
+      // press, and it presses where the pinch began: pinching (or pulling a trigger) jerks the ray a little.
+      c.addEventListener('selectstart', () => { const hit = this.hitPanel(i); this.drags[i] = hit?.uv ? { u0: hit.uv.x, v0: hit.uv.y, done: 0, moved: false } : null; });
+      c.addEventListener('select', () => {
+        const d = this.drags[i]; this.drags[i] = null;
+        if (!d) this.onSelect(i);
+        else if (!d.moved) this.o.onPanelClick?.(d.u0, d.v0);
+      });
+      c.addEventListener('selectend', () => { setTimeout(() => { this.drags[i] = null; }, 0); });
+      // Bare hands have no B / Y: show a WristButton for the panel (a fist doesn't work: the Quest
+      // browser never sends squeeze for tracked hands).
       scene.add(c);
       return c;
     });
@@ -182,7 +198,7 @@ export class RoomKit {
       this.planes = new RoomPlanes(this);
       this.planes.onChange = () => { if (this.tableTop != null && !this.table && this.align.mode === 'quick') this.quickPlace(this.side ?? null); };
     }
-    if (this.o.comfort) this.vignette = new Vignette(this, { strength: typeof this.o.comfort === 'number' ? this.o.comfort : 0.85 });
+    this.setComfort(this.o.comfort);
 
     let last = performance.now();
     if (!peek) session.requestReferenceSpace('bounded-floor').then(rs => { this.boundedSpace = rs; }, () => {});
@@ -244,8 +260,12 @@ export class RoomKit {
    * Seated play: lift the view so a seated head sits at standing eye height, so a scene built for standing
    * players puts things within reach. Measures the head now (sit up straight); off puts you back. It offsets
    * the XR reference space, so head, hands, rays and the panel layer move together and the scene needs no
-   * change. Returns the lift in metres: keep it and pass it as start({ seated }) next time. In passthrough
-   * the virtual floor then sits below the real one; don't combine it with a shared court frame.
+   * change. Returns the lift in metres: keep it and pass it as start({ seated }) next time.
+   *
+   * In passthrough the lift also sinks the virtual floor below the real one: right for a cockpit or a
+   * tabletop, wrong for anything standing on your real floor (found on a Quest 3: a city sank into the
+   * carpet). So in passthrough it applies only while `kit.seatable` is true; set that for content at
+   * standing height and call syncSeat(). The wish (`seatWant`) is kept either way, and in VR it always applies.
    * @param {boolean} on
    * @param {number} [lift] metres to lift instead of measuring
    * @param {number} [eye] standing eye height to lift to (default 1.6)
@@ -253,15 +273,37 @@ export class RoomKit {
   setSeated(on, lift, eye = 1.6) {
     const xr = this.renderer?.xr;
     if (!xr?.isPresenting || !this.session) return 0;
-    this.floorSpace ??= xr.getReferenceSpace();
     if (on && lift === undefined) {
       const y = xr.getCamera().getWorldPosition(new THREE.Vector3()).y - (this.seatLift || 0);
       lift = Math.max(0, Math.min(1, eye - y));
     }
-    this.seatLift = on ? lift : 0;
-    xr.setReferenceSpace(this.seatLift ? this.floorSpace.getOffsetReferenceSpace(new XRRigidTransform({ x: 0, y: -this.seatLift, z: 0 })) : this.floorSpace);
+    this.seatWant = on ? lift : 0;
+    this.syncSeat();
+    return this.seatWant;
+  }
+
+  /** Apply the seated wish if it applies now: always in VR, in passthrough only while `seatable`. */
+  syncSeat() {
+    const xr = this.renderer?.xr;
+    if (!xr?.isPresenting || !this.session) return;
+    const lift = this.seatWant && (!this.ar || this.seatable) ? this.seatWant : 0;
+    if (lift === (this.seatLift || 0)) return;
+    this.floorSpace ??= xr.getReferenceSpace();
+    this.seatLift = lift;
+    xr.setReferenceSpace(lift ? this.floorSpace.getOffsetReferenceSpace(new XRRigidTransform({ x: 0, y: -lift, z: 0 })) : this.floorSpace);
     if (this.quad) this.quad.space = xr.getReferenceSpace();
-    return this.seatLift;
+  }
+
+  /**
+   * Comfort edges (the Vignette) while playing: false or 'off', 'light', true or 'on' (strong), or a strength 0..1.
+   * Offer it as a setting: some players want it, some find it gets in the way.
+   */
+  setComfort(level) {
+    const strength = level === false || level === 'off' || level === 0 ? 0 : level === 'light' ? 0.5 : typeof level === 'number' ? level : 0.85;
+    this.o.comfort = level;
+    if (strength && !this.vignette && this.session) this.vignette = new Vignette(this, { strength });
+    if (!strength && this.vignette) { this.vignette.dispose(); this.vignette = null; }
+    if (this.vignette) this.vignette.strength = strength;
   }
 
   // ---------- performance ----------
@@ -361,11 +403,21 @@ export class RoomKit {
   hover() {
     if (!this.panel) return;
     let any = false;
+    this.cursor.visible = false;
     this.rays.forEach((c, i) => {
-      const hit = this.hitPanel(i);
-      c.userData.line.scale.z = hit ? hit.distance : 2;
+      const hit = this.hitPanel(i), hand = !!this.hands[i].src?.hand;
+      // Controllers always show their ray; bare hands only while the panel is up (in a game it would be clutter).
+      c.userData.line.visible = !this.peeking && !!this.hands[i].src && (!hand || !!this.panel.visible);
+      c.userData.line.scale.z = hit ? hit.distance : hand ? 0.6 : 2;
+      const d = this.drags[i], H = this.o.panelCanvas?.height ?? 900;
+      if (d && hit?.uv) {   // dragging: the page follows the hand, in panel-canvas pixels
+        const px = (hit.uv.y - d.v0) * H, slop = DRAG_SLOP * H;
+        if (!d.moved && Math.abs(px) > slop) { d.moved = true; d.done = Math.sign(px) * slop; }   // no jump as it starts
+        if (d.moved) { this.o.onPanelScroll?.(px - d.done); d.done = px; }
+      }
       if (hit?.uv && !any) {
         any = true;
+        this.cursor.visible = true; this.cursor.position.copy(hit.point); this.cursor.quaternion.copy(this.panel.quaternion);
         this.o.onPanelHover?.(hit.uv.x, hit.uv.y);
         const ax = this.hands[i].src?.gamepad?.axes;
         if (ax && Math.abs(ax[3] || 0) > 0.2) this.o.onPanelScroll?.(ax[3] * 18);
@@ -404,7 +456,7 @@ export class RoomKit {
 
   // ---------- the court frame ----------
   /** Start marking the two floor tapes (the next two trigger pulls or pinches on the floor). */
-  startMarking() { this.courtAnchor?.drop(); if (this.seatLift) this.setSeated(false); this.align = { mode: 'marks', step: 1, m1: null }; this.clearMarkers(); this.onAlignChange?.(); }
+  startMarking() { this.courtAnchor?.drop(); if (this.seatWant) this.setSeated(false); this.align = { mode: 'marks', step: 1, m1: null }; this.clearMarkers(); this.onAlignChange?.(); }
   /** Forget the floor tapes saved on this headset (they come back by themselves next session otherwise). */
   forgetTapes() { this.courtAnchor?.drop(true); }
   /** Quick setup: the court in front of you, for side (null, 0 = facing +z... see quickPlace). */
