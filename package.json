@@ -2,6 +2,30 @@
   "name": "roomxr",
   "version": "0.1.0",
   "description": "Shared-room WebXR for three.js: several headsets in one real room on one court, hands-only play, avatars that move like their wearers, sharp panels on Meta Quest.",
+  "keywords": [
+    "webxr",
+    "three",
+    "threejs",
+    "vr",
+    "mixed-reality",
+    "passthrough",
+    "quest",
+    "multiplayer",
+    "colocation",
+    "hand-tracking",
+    "avatar",
+    "ik"
+  ],
+  "author": "Doug Reichard",
+  "license": "MIT",
+  "homepage": "https://github.com/dougreichard/roomxr#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dougreichard/roomxr.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dougreichard/roomxr/issues"
+  },
   "type": "module",
   "main": "./src/index.js",
   "exports": {
@@ -19,6 +43,9 @@
     "./testing": "./testing/headset.js",
     "./room": "./src/room.js"
   },
+  "bin": {
+    "roomxr-check": "./bin/roomxr-check.js"
+  },
   "files": [
     "src",
     "testing",
@@ -31,24 +58,14 @@
     "test": "node --test test/*.test.js",
     "check:demo": "roomxr-check http://localhost:4391/examples/ --drive=examples/drive.js"
   },
-  "keywords": [
-    "webxr",
-    "three",
-    "threejs",
-    "vr",
-    "mixed-reality",
-    "passthrough",
-    "quest",
-    "multiplayer",
-    "colocation",
-    "hand-tracking",
-    "avatar",
-    "ik"
-  ],
-  "license": "MIT",
   "peerDependencies": {
     "iwer": ">=2.9.0",
     "three": ">=0.160.0"
+  },
+  "peerDependenciesMeta": {
+    "iwer": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@iwer/sem": "^2.9.2",
@@ -58,13 +75,5 @@
   },
   "engines": {
     "node": ">=18"
-  },
-  "bin": {
-    "roomxr-check": "./bin/roomxr-check.js"
-  },
-  "peerDependenciesMeta": {
-    "iwer": {
-      "optional": true
-    }
   }
 }

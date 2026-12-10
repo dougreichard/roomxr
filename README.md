@@ -4,7 +4,7 @@ Shared-room WebXR for [three.js](https://threejs.org). Several headsets in one r
 
 roomxr is a set of plain ES modules on top of three.js. It doesn't use an engine, an ECS, React or a build step. You keep your own scene and game loop.
 
-![Two mannequins driven by RigDriver: one reaching up and out, one crouching with bent knees and a turned head](docs/avatars.png)
+![Two mannequins driven by RigDriver: one reaching up and out, one crouching with bent knees and a turned head](https://raw.githubusercontent.com/dougreichard/roomxr/main/docs/avatars.png)
 
 It came out of a party-game server where 3+ Quests play together in a living room while others join on phones and a TV. Most WebXR libraries assume one player alone in a room. roomxr is built for a group sharing one.
 
@@ -59,7 +59,7 @@ socket.on('pose', (msg) => rig.update(msg, 0.05));
 
 Or with npm: `npm install roomxr three`, then `import { RoomKit } from 'roomxr'`.
 
-The demo in [`examples/index.html`](examples/index.html) has a figure that copies how you move, balls to grab and throw, a canvas panel and the wrist button. Open it with `?peek=1` to see it without a headset. Serve the repo folder (for example `npx serve .`) and open `/examples/`.
+The demo in [`examples/index.html`](https://github.com/dougreichard/roomxr/blob/main/examples/index.html) has a figure that copies how you move, balls to grab and throw, a canvas panel and the wrist button. Open it with `?peek=1` to see it without a headset. Serve the repo folder (for example `npx serve .`) and open `/examples/`.
 
 ## The court and co-location
 
@@ -96,7 +96,7 @@ The driver runs in the page with `H`, a scripted wearer. It works in the kit's c
 })();
 ```
 
-`H` also has `headTo`, `face`, `aim`, `head()` and `loop(fn)`. [examples/drive.js](examples/drive.js) tests the demo (`npm run check:demo`). It prints one `ROOMXR PASS|FAIL {json}` line, including draw calls and triangles, and exits 0 or 1. Options: `--mode=vr` (a headset without passthrough), `--room=sunlit_living_room` (a furnished passthrough room; needs `@iwer/sem` and `esbuild`), `--head`, `--look`, `--secs`, `--start="expression"`, `--show`. From Node, `import { launch } from 'roomxr/testing'` gives the same headset to your own test runner.
+`H` also has `headTo`, `face`, `aim`, `head()` and `loop(fn)`. [examples/drive.js](https://github.com/dougreichard/roomxr/blob/main/examples/drive.js) tests the demo (`npm run check:demo`). It prints one `ROOMXR PASS|FAIL {json}` line, including draw calls and triangles, and exits 0 or 1. Options: `--mode=vr` (a headset without passthrough), `--room=sunlit_living_room` (a furnished passthrough room; needs `@iwer/sem` and `esbuild`), `--head`, `--look`, `--secs`, `--start="expression"`, `--show`. From Node, `import { launch } from 'roomxr/testing'` gives the same headset to your own test runner.
 
 The emulator checks logic, input and rendering, not comfort or frame timing: test those on a headset.
 
