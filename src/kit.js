@@ -330,9 +330,10 @@ export class RoomKit {
     if (!this.quadDirty && !this.quad.needsRedraw) return;
     const gl = this.renderer.getContext(), sub = this.renderer.xr.getBinding().getSubImage(this.quad, frame), c = this.o.panelCanvas;
     this.renderer.state.bindTexture(gl.TEXTURE_2D, sub.colorTexture);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    // Through three's state, which caches this flag: set behind its back, three skipped its own flip on the
+    // next canvas upload and every text texture after the panel came out upside down (seen on a Quest 3).
+    this.renderer.state.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, c);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     this.renderer.state.bindTexture(gl.TEXTURE_2D, null);
     this.quadDirty = false;
   }
