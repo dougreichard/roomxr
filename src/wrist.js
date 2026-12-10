@@ -50,19 +50,30 @@ export class WristButton {
     const head = kit.renderer.xr.getCamera().getWorldPosition(new THREE.Vector3());
     const facing = up.dot(head.clone().sub(this.mesh.position).normalize());
     this.mesh.visible = facing > 0.35;
-    const lit = facing > 0.7;
-    this.mesh.material.opacity = lit ? 1 : 0.35;
-    if (!lit) { this.armed = true; return; }
-    // Poked by the other index fingertip (or the other controller's grip with its trigger).
-    const tip = kit.hands[other]?.src?.hand ? kit.handObjs[other]?.joints?.['index-finger-tip'] : kit.grips[other];
+    // Lit when you look at it; it still takes a poke a little past that, since a poking wrist tends to tilt away.
+    const lit = facing > 0.7, live = facing > 0.45;
+    if (!live) { this.armed = true; this.mesh.scale.setScalar(1); this.mesh.material.opacity = 0.35; return; }
+    // Poked by the other index fingertip (or the other controller's grip with its trigger). On a real Quest the
+    // tip joint sits inside the finger and a poke goes through the button, so a hand counts anywhere over the
+    // button's face (3.5 cm) from 2.5 cm above it to 3 cm below. It grows while a finger is close, as feedback,
+    // and arms again only once the finger has moved away (so one poke is one press).
+    const hand = !!kit.hands[other]?.src?.hand;
+    const tip = hand ? kit.handObjs[other]?.joints?.['index-finger-tip'] : kit.grips[other];
     const tp = tip && tip.visible !== false ? tip.getWorldPosition(new THREE.Vector3()) : null;
-    const near = !!tp && tp.distanceTo(this.mesh.position) < (kit.hands[other]?.src?.hand ? 0.02 : 0.05);
-    const press = near && (kit.hands[other]?.src?.hand || kit.hands[other]?.src?.gamepad?.buttons?.[0]?.pressed);
+    let near = false, close = false;
+    if (tp) {
+      const d = tp.sub(this.mesh.position), h = d.dot(up), across = Math.sqrt(Math.max(0, d.lengthSq() - h * h));
+      near = hand ? across < 0.035 && h < 0.025 && h > -0.03 : d.length() < 0.05;
+      close = d.length() < 0.08;
+    }
+    this.mesh.material.opacity = lit || close ? 1 : 0.35;
+    this.mesh.scale.setScalar(close ? 1.3 : 1);
+    const press = near && (hand || kit.hands[other]?.src?.gamepad?.buttons?.[0]?.pressed);
     if (press && this.armed) {
       this.armed = false;
       kit.pulse(other, 0.5, 30);
       this.o.onPress?.();
-    } else if (!near) this.armed = true;
+    } else if (!close) this.armed = true;
   }
 
   dispose() { this.off(); this.mesh.removeFromParent(); this.mesh.geometry.dispose(); this.mesh.material.dispose(); this.tex.dispose(); }
