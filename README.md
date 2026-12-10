@@ -21,6 +21,7 @@ It came out of a party-game server where 3+ Quests play together in a living roo
 | `posePump`, `poseMsg` | Stream `{ h, l, r }` (head pose, left and right palm) 20× a second, rounded to the millimetre. Palms go by handedness. |
 | `mergeStatic` | Merges static scenery that shares a material into one mesh per material, so hundreds of small pieces become a handful of draw calls. |
 | `tone`, `noise` | Synth sound effects on one shared AudioContext with one volume. |
+| `followHead` | Keeps a sign readable wherever the game is: it floats ahead of you and turns with you, lazily, so it doesn't swim with every glance. |
 | `Vignette` | Comfort: darkens the edges of the view while the sticks slide or turn you. On by default (`comfort: false` turns it off). |
 | `CourtAnchor`, `RoomPlanes` | The real room: a persistent anchor that brings the court back on the floor tapes next session, and detected planes for putting a game on a real table. RoomKit uses both; see [The court](#the-court-and-co-location). |
 | `roomxr/testing`, `roomxr-check` | **CI for WebXR:** a headless emulated Quest 3 (Meta's IWER in headless Chrome, driven over DevTools) and scripted wearers that move the head and hands and press buttons. See [Testing](#testing). |

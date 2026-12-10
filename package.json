@@ -41,7 +41,8 @@
     "./merge": "./src/merge.js",
     "./vignette": "./src/vignette.js",
     "./testing": "./testing/headset.js",
-    "./room": "./src/room.js"
+    "./room": "./src/room.js",
+    "./follow": "./src/follow.js"
   },
   "bin": {
     "roomxr-check": "./bin/roomxr-check.js"

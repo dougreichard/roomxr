@@ -10,3 +10,4 @@ export { r3, poseMsg, posePump } from './pose.js';
 export { mergeStatic } from './merge.js';
 export { Vignette } from './vignette.js';
 export { CourtAnchor, RoomPlanes } from './room.js';
+export { followHead } from './follow.js';
