@@ -205,7 +205,9 @@ export class RoomKit {
     this.setComfort(this.o.comfort);
 
     let last = performance.now();
-    if (!peek) session.requestReferenceSpace('bounded-floor').then(rs => { this.boundedSpace = rs; }, () => {});
+    // No boundary: stationary mode (kit.stationary), where a real table must be within reach.
+    this.stationary = false;
+    if (!peek) session.requestReferenceSpace('bounded-floor').then(rs => { this.boundedSpace = rs; }, () => { this.stationary = true; if (this.tableTop != null) this.setTableTop(this.tableTop); });
     renderer.setAnimationLoop((time, frame) => {
       const t = performance.now(), dt = Math.min(0.1, (t - last) / 1000);
       last = t;
@@ -512,11 +514,26 @@ export class RoomKit {
   }
   /** On the nearest real table, with floor tapes too (every headset in the room finds the same table, so they
    *  still agree); the tapes' anchor pauses meanwhile so it doesn't pull the court back to the floor spot. */
+  /** Whether table games use a real table (remembered; off keeps the game's own table wherever the room scan says). */
+  get realTable() { return this.load('realtable') !== 'off'; }
+  setRealTable(on) {
+    this.save('realtable', on ? 'on' : 'off');
+    if (this.tableTop != null) this.setTableTop(this.tableTop);
+  }
+  /** The real table for the court, if any. With no boundary (stationary mode) the player won't walk to it,
+   *  so only one within 1 m of the head counts. */
+  findRealTable() {
+    if (!this.ar || !this.realTable || !this.planes) return null;
+    if (!this.stationary) return this.planes.findTable(this.court.position.clone(), { height: this.tableTop });
+    const head = this.renderer.xr.getCamera().getWorldPosition(new THREE.Vector3());
+    const hit = this.planes.findTable(head.clone().setY(0), { height: this.tableTop, maxDist: 1 });
+    return hit && Math.hypot(hit.at.x - head.x, hit.at.z - head.z) <= 1 ? hit : null;
+  }
   onTable() {
     if (this.tableTop == null) return;
     const marks = this.align.mode !== 'quick';
     if (marks) { this.restoreTableBase(); this.tableBase = this.court.position.clone(); }
-    const hit = this.ar && this.planes?.findTable(this.court.position.clone(), { height: this.tableTop });
+    const hit = this.findRealTable();
     const was = this.table;
     this.table = hit ? hit.table : null;
     if (hit) { this.court.position.set(hit.at.x, hit.table.y - this.tableTop * this.court.scale.y, hit.at.z); if (marks && this.courtAnchor) this.courtAnchor.paused = true; }
