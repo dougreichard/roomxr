@@ -68,6 +68,7 @@ export class RoomKit {
    *   still head (head [x,y,z] metres, look [yaw, pitch] degrees). For screenshots and tests.
    * @param {number} [o.frameRate] ask the headset for this refresh rate (e.g. 72, 90, 120) when it allows
    * @param {number} [o.foveation] fixed foveation 0..1 (three's default is 1: most savings at the edges)
+   * @param {number} [o.seated] start seated, lifted by this many metres (from an earlier setSeated())
    */
   async start(o = {}) {
     const peek = o.peek || null;
@@ -103,6 +104,7 @@ export class RoomKit {
     if (!peek) await renderer.xr.setSession(session);
     this.session = session;
     if (!peek && o.frameRate) this.setFrameRate(o.frameRate);
+    if (!peek && o.seated > 0) this.setSeated(true, o.seated);
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.4));
     const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 5, 1); scene.add(sun);
@@ -171,6 +173,7 @@ export class RoomKit {
       renderer.domElement.remove();
       this.session = null;
       this.vignette?.dispose(); this.vignette = null;
+      this.floorSpace = null; this.seatLift = 0;
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
       this.onEnd?.();
     });
@@ -196,6 +199,32 @@ export class RoomKit {
     const ok = [...rates].filter(r => r <= hz).sort((a, b) => b - a)[0] ?? Math.min(...rates);
     s.updateTargetFrameRate(ok).catch(() => {});
     return ok;
+  }
+  /** Refresh rates this headset offers, lowest first (empty without the API). */
+  get rates() { return [...(this.session?.supportedFrameRates ?? [])].sort((a, b) => a - b); }
+
+  /**
+   * Seated play: lift the view so a seated head sits at standing eye height, so a scene built for standing
+   * players puts things within reach. Measures the head now (sit up straight); off puts you back. It offsets
+   * the XR reference space, so head, hands, rays and the panel layer move together and the scene needs no
+   * change. Returns the lift in metres: keep it and pass it as start({ seated }) next time. In passthrough
+   * the virtual floor then sits below the real one; don't combine it with a shared court frame.
+   * @param {boolean} on
+   * @param {number} [lift] metres to lift instead of measuring
+   * @param {number} [eye] standing eye height to lift to (default 1.6)
+   */
+  setSeated(on, lift, eye = 1.6) {
+    const xr = this.renderer?.xr;
+    if (!xr?.isPresenting || !this.session) return 0;
+    this.floorSpace ??= xr.getReferenceSpace();
+    if (on && lift === undefined) {
+      const y = xr.getCamera().getWorldPosition(new THREE.Vector3()).y - (this.seatLift || 0);
+      lift = Math.max(0, Math.min(1, eye - y));
+    }
+    this.seatLift = on ? lift : 0;
+    xr.setReferenceSpace(this.seatLift ? this.floorSpace.getOffsetReferenceSpace(new XRRigidTransform({ x: 0, y: -this.seatLift, z: 0 })) : this.floorSpace);
+    if (this.quad) this.quad.space = xr.getReferenceSpace();
+    return this.seatLift;
   }
 
   // ---------- performance ----------

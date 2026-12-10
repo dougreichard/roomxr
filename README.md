@@ -70,6 +70,7 @@ Without tapes, `kit.placeQuick(side)` puts the court in front of the wearer. Sid
 - **Reserved gesture:** Meta keeps "palm toward your face + pinch" for its system menu. None of the built-in gestures use it.
 - **Avatars:** Meta's own Avatars SDK is native-only (Unity and Unreal). On the web, bring a rigged glTF, or use `mannequin()`.
 - **Refresh rate:** `kit.start({ frameRate: 90 })` asks for 90 Hz when the headset allows it. three.js already applies full fixed foveation by default; `kit.start({ foveation })` changes it.
+- **Seated play:** `kit.setSeated(true)` measures the seated head and lifts the view to standing eye height by offsetting the reference space, so the scene needs no changes. It returns the lift; pass it back as `kit.start({ seated })` next session. `kit.setSeated(false)` stands you back up.
 
 ## Status
 
