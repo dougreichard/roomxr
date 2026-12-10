@@ -11,3 +11,4 @@ export { mergeStatic } from './merge.js';
 export { Vignette } from './vignette.js';
 export { CourtAnchor, RoomPlanes } from './room.js';
 export { followHead } from './follow.js';
+export { clearOfEyes } from './fade.js';

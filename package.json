@@ -42,7 +42,8 @@
     "./vignette": "./src/vignette.js",
     "./testing": "./testing/headset.js",
     "./room": "./src/room.js",
-    "./follow": "./src/follow.js"
+    "./follow": "./src/follow.js",
+    "./fade": "./src/fade.js"
   },
   "bin": {
     "roomxr-check": "./bin/roomxr-check.js"
