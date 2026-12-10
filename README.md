@@ -4,6 +4,8 @@ Shared-room WebXR for [three.js](https://threejs.org). Several headsets in one r
 
 roomxr is a set of plain ES modules on top of three.js. It doesn't use an engine, an ECS, React or a build step. You keep your own scene and game loop.
 
+![Two mannequins driven by RigDriver: one reaching up and out, one crouching with bent knees and a turned head](docs/avatars.png)
+
 It came out of a party-game server where 3+ Quests play together in a living room while others join on phones and a TV. Most WebXR libraries assume one player alone in a room. roomxr is built for a group sharing one.
 
 ## What's in it
