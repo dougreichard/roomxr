@@ -135,12 +135,14 @@ export class RoomPlanes {
   /**
    * The table nearest a world point, and the spot on it closest to that point, kept `inset` metres in from
    * the edges (the middle, if the table is smaller than that). Null when none is within maxDist. With height,
-   * a table near that height wins over a slightly closer one (each 10 cm of height counts as 15 cm of walk).
+   * a table near that height wins over a slightly closer one (each 10 cm of height counts as 15 cm of walk),
+   * and one more than tol metres off it (default 0.25: a coffee table for a standing game) is skipped.
    * @returns {{ table: object, at: THREE.Vector3 } | null}
    */
-  findTable(near, { maxDist = 2.5, inset = 0.15, height = null, ...o } = {}) {
+  findTable(near, { maxDist = 2.5, inset = 0.15, height = null, tol = 0.25, ...o } = {}) {
     let best = null;
     for (const t of this.tables(o)) {
+      if (height != null && Math.abs(t.y - height) > tol) continue;
       const local = near.clone().sub(t.center).applyAxisAngle(new THREE.Vector3(0, 1, 0), -t.yaw);
       const hx = Math.max(0, t.w / 2 - inset), hz = Math.max(0, t.d / 2 - inset);
       const lx = Math.max(-hx, Math.min(hx, local.x)), lz = Math.max(-hz, Math.min(hz, local.z));
