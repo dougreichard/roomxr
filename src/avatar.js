@@ -13,12 +13,16 @@ import * as THREE from 'three';
 
 /** Bone names per skeleton family. three's GLTFLoader drops ':' from names (mixamorig:Hips → mixamorigHips). */
 export const SKELETONS = {
-  unreal: { hips: 'pelvis', neck: 'neck_01', head: 'head', lUpper: 'upperarm_l', lLower: 'lowerarm_l', lHand: 'hand_l', rUpper: 'upperarm_r', rLower: 'lowerarm_r', rHand: 'hand_r' },
-  mixamo: { hips: 'mixamorigHips', neck: 'mixamorigNeck', head: 'mixamorigHead', lUpper: 'mixamorigLeftArm', lLower: 'mixamorigLeftForeArm', lHand: 'mixamorigLeftHand', rUpper: 'mixamorigRightArm', rLower: 'mixamorigRightForeArm', rHand: 'mixamorigRightHand' },
-  vrm: { hips: 'J_Bip_C_Hips', neck: 'J_Bip_C_Neck', head: 'J_Bip_C_Head', lUpper: 'J_Bip_L_UpperArm', lLower: 'J_Bip_L_LowerArm', lHand: 'J_Bip_L_Hand', rUpper: 'J_Bip_R_UpperArm', rLower: 'J_Bip_R_LowerArm', rHand: 'J_Bip_R_Hand' },
+  unreal: { hips: 'pelvis', neck: 'neck_01', head: 'head', lUpper: 'upperarm_l', lLower: 'lowerarm_l', lHand: 'hand_l', rUpper: 'upperarm_r', rLower: 'lowerarm_r', rHand: 'hand_r',
+    lThigh: 'thigh_l', lCalf: 'calf_l', lFoot: 'foot_l', rThigh: 'thigh_r', rCalf: 'calf_r', rFoot: 'foot_r' },
+  mixamo: { hips: 'mixamorigHips', neck: 'mixamorigNeck', head: 'mixamorigHead', lUpper: 'mixamorigLeftArm', lLower: 'mixamorigLeftForeArm', lHand: 'mixamorigLeftHand', rUpper: 'mixamorigRightArm', rLower: 'mixamorigRightForeArm', rHand: 'mixamorigRightHand',
+    lThigh: 'mixamorigLeftUpLeg', lCalf: 'mixamorigLeftLeg', lFoot: 'mixamorigLeftFoot', rThigh: 'mixamorigRightUpLeg', rCalf: 'mixamorigRightLeg', rFoot: 'mixamorigRightFoot' },
+  vrm: { hips: 'J_Bip_C_Hips', neck: 'J_Bip_C_Neck', head: 'J_Bip_C_Head', lUpper: 'J_Bip_L_UpperArm', lLower: 'J_Bip_L_LowerArm', lHand: 'J_Bip_L_Hand', rUpper: 'J_Bip_R_UpperArm', rLower: 'J_Bip_R_LowerArm', rHand: 'J_Bip_R_Hand',
+    lThigh: 'J_Bip_L_UpperLeg', lCalf: 'J_Bip_L_LowerLeg', lFoot: 'J_Bip_L_Foot', rThigh: 'J_Bip_R_UpperLeg', rCalf: 'J_Bip_R_LowerLeg', rFoot: 'J_Bip_R_Foot' },
 };
 
 const Y = new THREE.Vector3(0, 1, 0);
+const OPTIONAL = new Set(['neck', 'hips', 'lThigh', 'lCalf', 'lFoot', 'rThigh', 'rCalf', 'rFoot']);   // legs: only for crouching
 const tmpV = () => new THREE.Vector3();
 const tmpQ = () => new THREE.Quaternion();
 
@@ -29,7 +33,7 @@ export function findBones(root, map = 'auto') {
   const lower = new Map([...byName].map(([k, o]) => [k.toLowerCase(), o]));
   const tryMap = (m) => {
     const out = {};
-    for (const [k, n] of Object.entries(m)) { const o = byName.get(n) ?? lower.get(n.toLowerCase()); if (!o && k !== 'neck' && k !== 'hips') return null; out[k] = o ?? null; }
+    for (const [k, n] of Object.entries(m)) { const o = byName.get(n) ?? lower.get(n.toLowerCase()); if (!o && !OPTIONAL.has(k)) return null; out[k] = o ?? null; }
     return out;
   };
   if (typeof map === 'object') return tryMap(map);
@@ -82,6 +86,11 @@ export class RigDriver {
       l: [local(this.b.lUpper).distanceTo(local(this.b.lLower)), local(this.b.lLower).distanceTo(local(this.b.lHand))],
       r: [local(this.b.rUpper).distanceTo(local(this.b.rLower)), local(this.b.rLower).distanceTo(local(this.b.rHand))],
     };
+    // Legs (optional): their lengths and where the feet rest, for crouching with bent knees.
+    this.legs = ['l', 'r'].map(sd => {
+      const th = this.b[sd + 'Thigh'], ca = this.b[sd + 'Calf'], ft = this.b[sd + 'Foot'];
+      return th && ca && ft ? { th, ca, ft, l1: local(th).distanceTo(local(ca)), l2: local(ca).distanceTo(local(ft)), foot: local(ft) } : null;
+    }).filter(Boolean);
     const headY = local(this.b.head).y;
     this.eye = o.eye ?? root.userData?.eye ?? headY * 1.09;
     this.yaw = null;
@@ -113,6 +122,18 @@ export class RigDriver {
     this.root.position.set(hx + back.x, Math.min(0, hy - this.eye * s), hz + back.z);
     this.root.rotation.set(0, this.yaw, 0);
     this.relax();
+
+    // Crouch: the body went down; bend the knees so the feet stay on the floor where they stood.
+    if (this.root.position.y < -1e-3) for (const g of this.legs) {
+      const T = this.root.localToWorld(g.foot.clone());
+      T.y -= this.root.position.y * (this.root.parent ? this.root.parent.getWorldScale(tmpV()).y : 1);
+      const H = g.th.getWorldPosition(tmpV());
+      const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      if (this.root.parent) fwd.transformDirection(this.root.parent.matrixWorld);
+      const K = elbowPoint(H, T, g.l1 * s, g.l2 * s, fwd);   // knees forward
+      aim(g.th, g.ca.getWorldPosition(tmpV()), K);
+      aim(g.ca, g.ft.getWorldPosition(tmpV()), T);
+    }
 
     // Head (and neck): the head's turn relative to the body, at most ~75°.
     const bodyCam = tmpQ().setFromAxisAngle(Y, this.yaw + Math.PI);

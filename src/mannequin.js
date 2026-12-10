@@ -48,8 +48,9 @@ export function mannequin(o = {}) {
     limb(th, 0, -0.47, 0, 0.065);
     const calf = bone(`calf_${s}`, th, 0, -0.47, 0);
     limb(calf, 0, -0.44, 0, 0.055);
+    const ankle = bone(`foot_${s}`, calf, 0, -0.44, 0);
     const foot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.24), body);
-    foot.position.set(0, -0.47, 0.05); calf.add(foot);
+    foot.position.set(0, -0.03, 0.05); ankle.add(foot);
   }
   root.traverse(m => { if (m.isMesh) m.castShadow = true; });
   const eye = 1.62;

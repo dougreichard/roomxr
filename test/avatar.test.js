@@ -68,3 +68,17 @@ test('a lower head crouches the body', () => {
   rig.update({ h: [0, 1.1, 0, ...q(0)] }, 0.05);
   assert.ok(Math.abs(m.position.y - (1.1 - 1.62)) < 1e-6);
 });
+
+test('crouching bends the knees and keeps the feet on the floor', () => {
+  const { court, m, rig } = setup();
+  rig.update({ h: [0, 1.62, 0, ...q(0)] }, 0.05);
+  const before = ['l', 'r'].map(s => wp(m.bones[`foot_${s}`]));
+  rig.update({ h: [0, 1.25, 0, ...q(0)] }, 0.05);
+  ['l', 'r'].forEach((s, i) => {
+    const now = wp(m.bones[`foot_${s}`]);
+    assert.ok(now.distanceTo(before[i]) < 0.02, `${s} foot moved ${now.distanceTo(before[i]).toFixed(3)} m`);
+  });
+  const knee = wp(m.bones.calf_l), hip = wp(m.bones.thigh_l), foot = wp(m.bones.foot_l);
+  const fwd = court.localToWorld(new THREE.Vector3(0, 0, -1)).sub(court.localToWorld(new THREE.Vector3()));   // the wearer faces court -z
+  assert.ok(knee.clone().sub(hip.clone().add(foot).multiplyScalar(0.5)).dot(fwd) > 0.05, 'knees bend forward');
+});
