@@ -9,7 +9,28 @@
 // Skipped: skinned and instanced meshes, multi-material meshes, meshes with children, hidden ones, ones
 // with a renderOrder or a mirrored (negative-scale) transform, and anything under a `skip` object.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/** Join geometries with the same attributes (all indexed or none) into one. No add-on import, so a page
+ *  needs only "three" in its import map. */
+function joinGeometries(geos) {
+  const out = new THREE.BufferGeometry(), names = Object.keys(geos[0].attributes);
+  for (const n of names) {
+    const a0 = geos[0].attributes[n], size = a0.itemSize;
+    if (geos.some(g => g.attributes[n].itemSize !== size || g.attributes[n].isInterleavedBufferAttribute)) return null;
+    const arr = new a0.array.constructor(geos.reduce((t, g) => t + g.attributes[n].count * size, 0));
+    let off = 0;
+    for (const g of geos) { const a = g.attributes[n]; arr.set(a.array.subarray(0, a.count * size), off); off += a.count * size; }
+    out.setAttribute(n, new THREE.BufferAttribute(arr, size, a0.normalized));
+  }
+  if (geos[0].index) {
+    const total = geos.reduce((t, g) => t + g.index.count, 0), verts = geos.reduce((t, g) => t + g.attributes.position.count, 0);
+    const idx = verts > 65535 ? new Uint32Array(total) : new Uint16Array(total);
+    let off = 0, base = 0;
+    for (const g of geos) { for (let i = 0; i < g.index.count; i++) idx[off + i] = g.index.getX(i) + base; off += g.index.count; base += g.attributes.position.count; }
+    out.setIndex(new THREE.BufferAttribute(idx, 1));
+  }
+  return out;
+}
 
 /**
  * @param {THREE.Object3D} root
@@ -51,7 +72,7 @@ export function mergeStatic(root, o = {}) {
       g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
       return g;
     });
-    const merged = mergeGeometries(geos, false);
+    const merged = joinGeometries(geos);
     for (const g of geos) g.dispose();
     if (!merged) continue;
     const mesh = new THREE.Mesh(merged, material);

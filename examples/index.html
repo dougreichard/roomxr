@@ -87,6 +87,8 @@ async function enter() {
   const send = posePump(kit, () => {}, {});   // a game would pass its socket's send here
   let t = 0;
 
+  if (qs.has('vignette')) kit.onFrame(() => kit.vignette?.kick(1));   // ?vignette: show the comfort vignette (as when stick walking)
+  kit.walk = true;   // the sticks walk and snap-turn you, with the comfort vignette
   kit.onFrame((dt) => {
     t += dt;
     let pose = poseMsg(kit);

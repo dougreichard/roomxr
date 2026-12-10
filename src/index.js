@@ -8,3 +8,4 @@ export { tag, tagScale, setTagFont, TextTag } from './label.js';
 export { tone, toneWith, noise, setSfxVolume, sfxVolume } from './sfx.js';
 export { r3, poseMsg, posePump } from './pose.js';
 export { mergeStatic } from './merge.js';
+export { Vignette } from './vignette.js';

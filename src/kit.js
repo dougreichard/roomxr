@@ -12,6 +12,7 @@
 // - Stick walking and snap turns for games you walk around in, in a room too small for them.
 // - A per-frame cost meter (draw calls, triangles, live textures) for budgets and leak checks.
 import * as THREE from 'three';
+import { Vignette } from './vignette.js';
 
 const PANEL_H = 0.62;   // panel height in metres
 
@@ -25,9 +26,11 @@ export class RoomKit {
    * @param {'auto'|number} [o.fitMode] room fit: 'auto' (from the boundary) or a fixed scale 0.25..1
    * @param {boolean} [o.layers] use a WebXR quad layer for the panel when possible (default true)
    * @param {string} [o.storageKey] localStorage prefix for remembered settings (default 'roomxr')
+   * @param {boolean|number} [o.comfort] darken the view's edges during stick walking and snap turns
+   *   (default true; a number 0..1 sets how dark)
    */
   constructor(o = {}) {
-    this.o = { layers: true, storageKey: 'roomxr', ...o };
+    this.o = { layers: true, storageKey: 'roomxr', comfort: true, ...o };
     this.align = { mode: null, step: 0, m1: null };
     this.listeners = new Set();
     this.hands = [0, 1].map(() => ({ pos: new THREE.Vector3(), prev: new THREE.Vector3(), vel: new THREE.Vector3(), ok: false, src: null, first: true, hist: [] }));
@@ -142,6 +145,8 @@ export class RoomKit {
     scene.add(this.reticle);
     this.markers = [];
 
+    if (this.o.comfort) this.vignette = new Vignette(this, { strength: typeof this.o.comfort === 'number' ? this.o.comfort : 0.85 });
+
     let last = performance.now();
     if (!peek) session.requestReferenceSpace('bounded-floor').then(rs => { this.boundedSpace = rs; }, () => {});
     renderer.setAnimationLoop((time, frame) => {
@@ -165,6 +170,7 @@ export class RoomKit {
       renderer.dispose();
       renderer.domElement.remove();
       this.session = null;
+      this.vignette?.dispose(); this.vignette = null;
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
       this.onEnd?.();
     });
@@ -436,6 +442,7 @@ export class RoomKit {
   /** Stick walking: left stick slides, right stick snap-turns. It moves the court, not you, so the game
    *  sees ordinary walking. Quick setup only: on floor tapes others share your real room. */
   locomote(dt) {
+    if (this.turnFlash > 0) { this.turnFlash -= dt; this.vignette?.kick(1); }
     if (!this.walk || this.align.mode === 'marks' || !this.renderer) return;
     const { head, fwd } = this.headFlat();
     const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
@@ -445,11 +452,13 @@ export class RoomKit {
       const x = ax[2] || 0, y = ax[3] || 0;
       if (src.handedness === 'left') {
         if (Math.hypot(x, y) < 0.2) return;
+        this.vignette?.kick(Math.min(1, Math.hypot(x, y)));
         this.court.position.sub(fwd.clone().multiplyScalar(-y).addScaledVector(right, x).multiplyScalar(this.walkSpeed * dt));
       } else {
         if (Math.abs(x) < 0.3) { hd.turnWas = false; return; }
         if (hd.turnWas || Math.abs(x) < 0.7) return;
         hd.turnWas = true;
+        this.turnFlash = 0.18;
         const a = Math.sign(x) * this.snapTurn, rel = this.court.position.clone().sub(head);
         rel.applyAxisAngle(new THREE.Vector3(0, 1, 0), a);
         this.court.position.copy(head).add(rel); this.court.position.y = 0;
