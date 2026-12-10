@@ -200,7 +200,9 @@ export class RoomKit {
       // Look for the table again when there was none, or when the one in use moved (a new describe of it).
       this.planes.onChange = (list) => {
         if (this.tableTop == null || (this.table && list.includes(this.table))) return;
-        if (this.align.mode === 'quick') this.quickPlace(this.side ?? null); else this.onTable();
+        // Only look for a table: never place the court again here (the Quest reports plane changes several times a
+        // second while you turn, and quick setup would follow your head). Searches from where the court is now.
+        this.onTable();
       };
     }
     this.setComfort(this.o.comfort);
