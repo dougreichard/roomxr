@@ -19,6 +19,7 @@ It came out of a party-game server where 3+ Quests play together in a living roo
 | `mannequin()` | A jointed figure built in code, with no model file or licence to worry about. Use it as a default avatar, or a stand-in until a real model loads. |
 | `TextTag`, `tag` | Text sprites for name tags, scores and HUDs. `TextTag.set(text)` only redraws when the text changes and reuses its texture, so it doesn't leak. |
 | `posePump`, `poseMsg` | Stream `{ h, l, r }` (head pose, left and right palm) 20× a second, rounded to the millimetre. Palms go by handedness. |
+| `mergeStatic` | Merges static scenery that shares a material into one mesh per material, so hundreds of small pieces become a handful of draw calls. |
 | `tone`, `noise` | Synth sound effects on one shared AudioContext with one volume. |
 
 ## Quick start

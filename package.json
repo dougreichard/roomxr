@@ -13,7 +13,8 @@
     "./mannequin": "./src/mannequin.js",
     "./label": "./src/label.js",
     "./sfx": "./src/sfx.js",
-    "./pose": "./src/pose.js"
+    "./pose": "./src/pose.js",
+    "./merge": "./src/merge.js"
   },
   "files": ["src", "README.md", "LICENSE"],
   "sideEffects": false,
