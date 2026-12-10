@@ -191,6 +191,7 @@ export class RoomKit {
         this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() };
         this.alignNote = 'Floor tapes remembered from last time.';
         this.clearMarkers(); this.onAlignChange?.();
+        if (this.tableTop != null) queueMicrotask(() => this.onTable());   // a table game: the real table at the tapes, once the court is there
       } });
       this.courtAnchor.restore();
     }
@@ -230,7 +231,7 @@ export class RoomKit {
       renderer.domElement.remove();
       this.session = null;
       this.vignette?.dispose(); this.vignette = null;
-      this.courtAnchor?.dispose(); this.courtAnchor = null;
+      this.courtAnchor?.dispose(); this.courtAnchor = null; this.tapesAside = null;
       this.planes?.dispose(); this.planes = null; this.table = null;
       this.floorSpace = null; this.seatLift = 0;
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
@@ -462,11 +463,46 @@ export class RoomKit {
 
   // ---------- the court frame ----------
   /** Start marking the two floor tapes (the next two trigger pulls or pinches on the floor). */
-  startMarking() { this.courtAnchor?.drop(); if (this.seatWant) this.setSeated(false); this.align = { mode: 'marks', step: 1, m1: null }; this.clearMarkers(); this.onAlignChange?.(); }
+  startMarking() {
+    this.courtAnchor?.drop(); try { this.tapesAside?.delete(); } catch {} this.tapesAside = null;
+    this.restoreTableBase();
+    if (this.seatWant) this.setSeated(false); this.align = { mode: 'marks', step: 1, m1: null }; this.alignNote = ''; this.clearMarkers(); this.onAlignChange?.();
+  }
   /** Forget the floor tapes saved on this headset (they come back by themselves next session otherwise). */
-  forgetTapes() { this.courtAnchor?.drop(true); }
-  /** Quick setup: the court in front of you, for side (null, 0 = facing +z... see quickPlace). */
-  useQuickSetup(side = this.side ?? null) { this.courtAnchor?.drop(); this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.onAlignChange?.(); }
+  forgetTapes() { this.courtAnchor?.drop(true); try { this.tapesAside?.delete(); } catch {} this.tapesAside = null; }
+  /** Quick setup: the court in front of you, for side (null, 0 = facing +z... see quickPlace). The tapes are set
+   *  aside, not forgotten: backToTapes() puts the court on them again without marking. */
+  useQuickSetup(side = this.side ?? null) {
+    const a = this.courtAnchor;
+    if (a) {
+      a.want = false;
+      if (a.anchor && (!a.restored || a.located)) { this.tapesAside = a.anchor; a.anchor = null; a.restored = a.located = false; }
+      else a.drop();   // still being found: let it go (the saved handle stays for next session)
+    }
+    this.restoreTableBase();
+    this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.onAlignChange?.();
+  }
+  /** Whether backToTapes() has tapes to go back to (set aside this session, or saved on this headset). */
+  get hasTapes() { return !!this.tapesAside || !!(this.courtAnchor?.saved && this.courtAnchor.supported); }
+  /** The floor tapes again after quick setup: the ones set aside, else the saved ones, else start marking. */
+  backToTapes() {
+    const a = this.courtAnchor;
+    if (this.seatWant) this.setSeated(false);
+    if (a && this.tapesAside) {
+      a.anchor = this.tapesAside; this.tapesAside = null;
+      this.restoreTableBase();
+      this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() }; this.alignNote = 'Back on your floor tapes.';
+      const off = this.onFrame(() => { off(); this.align.m1 = this.court.position.clone(); if (this.tableTop != null) this.onTable(); this.onAlignChange?.(); });   // once the anchor has moved the court
+      this.onAlignChange?.();
+      return;
+    }
+    if (!a?.saved || !a.supported) return this.startMarking();
+    this.align = { mode: 'marks', step: 0, m1: null }; this.alignNote = 'Finding your floor tapes…'; this.onAlignChange?.();
+    a.restore().then(ok => {
+      if (ok || this.align.mode !== 'marks' || this.align.m1) return;
+      this.startMarking(); this.alignNote = 'Your old floor tapes weren\'t found: mark them again.'; this.onAlignChange?.();
+    });
+  }
 
   /** The court from two floor points: origin halfway between, +x from a to b. */
   setFrame(a, b) {

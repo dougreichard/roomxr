@@ -31,7 +31,7 @@ const nums = (k, d) => (qs.get(k) ?? d).split(',').map(Number);   // peek: head=
 const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 500 });
 const buttons = [
   { label: 'Quick setup', y: 150, act: () => kit.useQuickSetup() },
-  { label: 'Mark floor tapes', y: 260, act: () => kit.startMarking() },
+  { label: 'Mark floor tapes', y: 260, act: () => kit.hasTapes && kit.align.mode !== 'marks' ? kit.backToTapes() : kit.startMarking() },
   { label: 'Exit VR', y: 370, act: () => kit.end() },
 ];
 let hoverAt = -1;
