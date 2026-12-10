@@ -100,12 +100,20 @@ export class RoomPlanes {
     if (!set || !xr) return;
     const ref = xr.getReferenceSpace();
     let changed = set.size !== this.seen.size;
+    // A plane can move without changing: on a Quest 3 the room scan settles a few seconds into the session
+    // (and after a recenter) and every plane's pose shifts, metres at times, with the same lastChangedTime.
+    // So every 60 frames each plane is posed again too, and taken as changed if it moved.
+    const check = (this.n = (this.n ?? 0) + 1) % 60 === 0;
     const next = new Map();
     for (const pl of set) {
       const old = this.seen.get(pl);
-      if (old && old.t === pl.lastChangedTime) { next.set(pl, old); continue; }
+      if (old && old.t === pl.lastChangedTime && !check) { next.set(pl, old); continue; }
       const pose = frame.getPose(pl.planeSpace, ref);
       if (!pose) { if (old) next.set(pl, old); continue; }
+      if (old && old.t === pl.lastChangedTime) {
+        const p = pose.transform.position;
+        if (Math.hypot(p.x - old.pos.x, p.y - old.pos.y, p.z - old.pos.z) < 0.02) { next.set(pl, old); continue; }
+      }
       next.set(pl, this.describe(pl, pose));
       changed = true;
     }
@@ -122,7 +130,7 @@ export class RoomPlanes {
     const up = new THREE.Vector3(0, 1, 0).transformDirection(m);
     const ax = new THREE.Vector3(1, 0, 0).transformDirection(m);
     return {
-      t: pl.lastChangedTime, label: pl.semanticLabel ?? null,
+      t: pl.lastChangedTime, pos: (({ x, y, z }) => ({ x, y, z }))(pose.transform.position), label: pl.semanticLabel ?? null,
       horizontal: pl.orientation ? pl.orientation === 'horizontal' : Math.abs(up.y) > 0.9,
       center, y: center.y, w: x1 - x0, d: z1 - z0, yaw: Math.atan2(-ax.z, ax.x),
       outline: pts.map(p => p.applyMatrix4(m)),

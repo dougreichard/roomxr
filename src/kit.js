@@ -196,7 +196,11 @@ export class RoomKit {
     }
     if (!peek && this.o.planes) {
       this.planes = new RoomPlanes(this);
-      this.planes.onChange = () => { if (this.tableTop != null && !this.table) { if (this.align.mode === 'quick') this.quickPlace(this.side ?? null); else this.onTable(); } };
+      // Look for the table again when there was none, or when the one in use moved (a new describe of it).
+      this.planes.onChange = (list) => {
+        if (this.tableTop == null || (this.table && list.includes(this.table))) return;
+        if (this.align.mode === 'quick') this.quickPlace(this.side ?? null); else this.onTable();
+      };
     }
     this.setComfort(this.o.comfort);
 
