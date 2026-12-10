@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roomxr demo</title>
+<style>
+  body { margin: 0; font: 18px/1.5 system-ui, sans-serif; background: #141a26; color: #e8ecf4; display: grid; place-items: center; min-height: 100vh; }
+  main { max-width: 34rem; padding: 2rem; }
+  button { font: inherit; font-weight: 700; padding: .8rem 1.4rem; border: 0; border-radius: .6rem; background: #ffd27a; color: #141a26; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  code { background: #232b3c; padding: 0 .3em; border-radius: .3em; }
+</style>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.187.0/build/three.module.js" } }</script>
+</head>
+<body>
+<main>
+  <h1>roomxr demo</h1>
+  <p>In a headset: a figure across from you copies how you move (head, body, crouch and both arms). Grab a ball with a pinch or the grip and throw it. The panel has the court setup; with bare hands, look at the back of your left wrist and poke the button there to show or hide it.</p>
+  <p><button id="go" disabled>Checking for VR…</button></p>
+  <p>No headset? <a href="?peek=1">Peek mode</a> draws the scene from a still head, with scripted hands.</p>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { RoomKit, Actions, WristButton, RigDriver, mannequin, TextTag, tone, posePump, poseMsg } from '../src/index.js';
+
+const qs = new URLSearchParams(location.search), peek = qs.has('peek');
+const nums = (k, d) => (qs.get(k) ?? d).split(',').map(Number);   // peek: head=x,y,z look=yaw,pitch (degrees)
+
+// The panel: a canvas with three buttons, drawn by hand (any UI that draws to a canvas works).
+const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 500 });
+const buttons = [
+  { label: 'Quick setup', y: 150, act: () => kit.useQuickSetup() },
+  { label: 'Mark floor tapes', y: 260, act: () => kit.startMarking() },
+  { label: 'Exit VR', y: 370, act: () => kit.end() },
+];
+let hoverAt = -1;
+function drawPanel() {
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#1b2233'; g.beginPath(); g.roundRect(0, 0, 800, 500, 36); g.fill();
+  g.fillStyle = '#fff'; g.font = '700 44px system-ui'; g.textAlign = 'center';
+  const a = kit.align;
+  g.fillText(a.mode === 'marks' && a.step ? `Touch tape ${a.step} on the floor, then pinch` : 'roomxr demo', 400, 80);
+  buttons.forEach((b, i) => {
+    g.fillStyle = i === hoverAt ? '#ffe2a6' : '#ffd27a';
+    g.beginPath(); g.roundRect(200, b.y, 400, 84, 20); g.fill();
+    g.fillStyle = '#141a26'; g.font = '700 36px system-ui'; g.fillText(b.label, 400, b.y + 55);
+  });
+  kit.panelChanged();
+}
+const at = (u, v) => buttons.findIndex(b => { const x = u * 800, y = (1 - v) * 500; return x > 200 && x < 600 && y > b.y && y < b.y + 84; });
+
+const kit = new RoomKit({
+  panelCanvas: canvas,
+  onPanelClick: (u, v) => { const i = at(u, v); if (i >= 0) { tone(880, 0.08, 'triangle', 0.1, 1.2); buttons[i].act(); } },
+  onPanelHover: (u, v) => { const i = u == null ? -1 : at(u, v); if (i !== hoverAt) { hoverAt = i; drawPanel(); } },
+});
+kit.onAlignChange = drawPanel;
+
+async function enter() {
+  await kit.start(peek ? { peek: { head: nums('head', '0,1.6,0.6'), look: nums('look', '0,-14') } } : { frameRate: 90 });
+  drawPanel();
+  if (peek) kit.togglePanel(false);
+  kit.placeQuick(null);
+
+  // The court: a floor square and balls to throw.
+  const court = kit.court;
+  const mat = new THREE.Mesh(new THREE.PlaneGeometry(3, 3).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x2f6f5e, transparent: true, opacity: 0.6 }));
+  mat.position.y = 0.002; court.add(mat);
+  const balls = [0, 1, 2].map(i => {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.07, 20, 14), new THREE.MeshStandardMaterial({ color: [0xff6b6b, 0xffd166, 0x4dabf7][i] }));
+    b.position.set(-0.3 + i * 0.3, 0.9, 0.2); b.userData.v = new THREE.Vector3(); court.add(b); return b;
+  });
+  const title = new TextTag({ height: 0.1 }); title.position.set(0, 2.3, -1.2); court.add(title);
+
+  // The echo: a figure 1.2 m ahead, facing you, copying your pose (as another headset would see you).
+  const echo = mannequin({ color: 0xf08c3c });
+  court.add(echo);
+  const rig = new RigDriver(echo);
+  const flip = (p) => p && [-p[0], p[1], -p[2] - 2.4];   // turn the pose half round a point 1.2 m ahead of the court origin
+  const flipQ = (q) => new THREE.Quaternion(0, 1, 0, 0).multiply(new THREE.Quaternion(...q)).toArray();
+
+  const act = new Actions(kit, { grab: { buttons: ['grip', 'trigger'], gesture: 'pinch' } });
+  kit.grabMode = true;
+  new WristButton(kit, { onPress: () => kit.togglePanel() });
+  const held = [null, null];
+  const send = posePump(kit, () => {}, {});   // a game would pass its socket's send here
+  let t = 0;
+
+  kit.onFrame((dt) => {
+    t += dt;
+    let pose = poseMsg(kit);
+    if (peek) {   // scripted hands for screenshots: reach out and wave
+      const s = Math.sin(t * 2);
+      pose = { h: [0, 1.6, 0.6, ...new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.2, 0.25 * s, 0, 'YXZ')).toArray()], l: [-0.35, 1.45 + 0.25 * s, 0.25], r: [0.3, 1.05, 0.35 - 0.1 * s] };
+    }
+    rig.update({ h: [...flip(pose.h.slice(0, 3)), ...flipQ(pose.h.slice(3))], l: flip(pose.l), r: flip(pose.r) }, dt);
+    title.set(`${kit.align.mode === 'marks' ? 'Floor tapes' : 'Quick setup'} · ${kit.perf?.calls ?? 0} draw calls`);
+
+    // Grab and throw.
+    for (const i of [0, 1]) {
+      const h = kit.hands[i];
+      if (act.held('grab', i) && h.ok) {
+        if (!held[i]) held[i] = balls.find(b => b.position.distanceTo(h.pos) < 0.15) ?? null;
+        if (held[i]) { held[i].position.copy(h.pos); held[i].userData.v.set(0, 0, 0); }
+      } else if (held[i]) { held[i].userData.v.copy(kit.throwVel(i)); kit.pulse(i, 0.4, 30); tone(300, 0.15, 'sine', 0.1, 1.6); held[i] = null; }
+    }
+    for (const b of balls) {
+      if (held.includes(b)) continue;
+      const v = b.userData.v;
+      v.y -= 9.8 * dt; b.position.addScaledVector(v, dt);
+      if (b.position.y < 0.07) { b.position.y = 0.07; v.y *= -0.5; v.x *= 0.8; v.z *= 0.8; }
+    }
+    send(dt);
+  });
+}
+
+const go = document.getElementById('go');
+if (peek) enter();
+else RoomKit.supported().then(kind => {
+  go.disabled = !kind;
+  go.textContent = kind ? 'Enter VR' : 'This browser has no WebXR';
+  go.onclick = () => enter().catch(e => alert(e.message));
+});
+</script>
+</body>
+</html>

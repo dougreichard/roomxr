@@ -1,0 +1,532 @@
+// RoomKit: one WebXR session for a three.js game where several headsets share one real room.
+//
+// - Passthrough (immersive-ar) when the headset has it, else a plain VR room with a floor grid.
+// - The court: a THREE.Group every headset agrees on. Players mark the same two tape marks on the real
+//   floor (tape 1, then tape 2), and the court's origin is halfway between them with +x from tape 1 to
+//   tape 2, so co-located headsets line up. Quick setup instead puts the court in front of you.
+// - Room fit: a game that says how much floor it needs is scaled down to the wearer's boundary.
+// - Hands (hand tracking or controllers): palm position and velocity in court coordinates, a release
+//   velocity for throws, pinch/grip grabbing, haptics.
+// - A panel: any canvas you draw (menus, scores), floated in front of you and pointed at with rays.
+//   Drawn as a WebXR quad layer when the browser has layers, so its text is sharp.
+// - Stick walking and snap turns for games you walk around in, in a room too small for them.
+// - A per-frame cost meter (draw calls, triangles, live textures) for budgets and leak checks.
+import * as THREE from 'three';
+
+const PANEL_H = 0.62;   // panel height in metres
+
+export class RoomKit {
+  /**
+   * @param {object} [o]
+   * @param {HTMLCanvasElement} [o.panelCanvas] what the floating panel shows (redraw it, then call panelChanged())
+   * @param {(u:number, v:number) => void} [o.onPanelClick] a pinch or trigger while pointing at the panel (uv 0..1, v up)
+   * @param {(u:number|null, v?:number) => void} [o.onPanelHover] pointer over the panel (null: off it)
+   * @param {(dy:number) => void} [o.onPanelScroll] thumbstick up/down while pointing at the panel
+   * @param {'auto'|number} [o.fitMode] room fit: 'auto' (from the boundary) or a fixed scale 0.25..1
+   * @param {boolean} [o.layers] use a WebXR quad layer for the panel when possible (default true)
+   * @param {string} [o.storageKey] localStorage prefix for remembered settings (default 'roomxr')
+   */
+  constructor(o = {}) {
+    this.o = { layers: true, storageKey: 'roomxr', ...o };
+    this.align = { mode: null, step: 0, m1: null };
+    this.listeners = new Set();
+    this.hands = [0, 1].map(() => ({ pos: new THREE.Vector3(), prev: new THREE.Vector3(), vel: new THREE.Vector3(), ok: false, src: null, first: true, hist: [] }));
+    this.panelOpen = true;
+    this.fit = null;
+    this.fitMode = o.fitMode ?? this.load('fit') ?? 'auto';
+    this.fitScale = 1;
+    this.alignNote = '';
+    /** Set by a game: how far ahead (court metres) quick setup puts the court's origin. */
+    this.quickDepth = undefined;
+    /** Set by a game that grabs: bare-hand grabs no longer toggle the panel. */
+    this.grabMode = false;
+    /** Set by a game you walk around in: sticks slide and snap-turn you (quick setup only). */
+    this.walk = false;
+    this.walkSpeed = 1.4;
+    this.snapTurn = Math.PI / 6;
+  }
+
+  load(k) { try { return localStorage.getItem(`${this.o.storageKey}:${k}`); } catch { return null; } }
+  save(k, v) { try { localStorage.setItem(`${this.o.storageKey}:${k}`, String(v)); } catch {} }
+
+  /** 'ar' (passthrough), 'vr', or null when this browser has no immersive WebXR. */
+  static async supported() {
+    if (!navigator.xr) return null;
+    if (await navigator.xr.isSessionSupported('immersive-ar').catch(() => false)) return 'ar';
+    if (await navigator.xr.isSessionSupported('immersive-vr').catch(() => false)) return 'vr';
+    return null;
+  }
+
+  /**
+   * Enter VR. Call from a user gesture (a button click).
+   * @param {object} [o]
+   * @param {'ar'|'vr'} [o.mode] force a mode (default: passthrough when available)
+   * @param {{head?:number[], look?:number[]}} [o.peek] no headset: draw the scene into the page from a
+   *   still head (head [x,y,z] metres, look [yaw, pitch] degrees). For screenshots and tests.
+   * @param {number} [o.frameRate] ask the headset for this refresh rate (e.g. 72, 90, 120) when it allows
+   * @param {number} [o.foveation] fixed foveation 0..1 (three's default is 1: most savings at the edges)
+   */
+  async start(o = {}) {
+    const peek = o.peek || null;
+    const kind = o.mode ?? (peek ? 'vr' : await RoomKit.supported());
+    if (!kind) throw new Error('This browser has no immersive WebXR');
+    this.ar = kind === 'ar';
+    const session = peek ? this.peekSession() : await navigator.xr.requestSession(this.ar ? 'immersive-ar' : 'immersive-vr', {
+      requiredFeatures: ['local-floor'],
+      optionalFeatures: ['hand-tracking', 'bounded-floor', ...(this.o.layers ? ['layers'] : [])],
+    });
+    const renderer = this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(1);
+    const scene = this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(70, 1, 0.03, 100);
+    if (peek) {
+      const [hx, hy, hz] = peek.head ?? [0, 1.6, 0], [yaw, pitch] = peek.look ?? [0, -22];
+      const head = this.peekHead = new THREE.PerspectiveCamera(80, innerWidth / innerHeight, 0.03, 100);
+      head.position.set(hx, hy, hz);
+      head.rotation.set(pitch * Math.PI / 180, yaw * Math.PI / 180, 0, 'YXZ');
+      head.updateMatrixWorld(true);
+      renderer.xr.getCamera = () => head;
+      this.camera = head;
+      renderer.setSize(innerWidth, innerHeight);
+      Object.assign(renderer.domElement.style, { position: 'fixed', inset: '0', zIndex: '50' });
+      addEventListener('resize', () => { head.aspect = innerWidth / innerHeight; head.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+    } else {
+      renderer.xr.enabled = true;
+      renderer.xr.setReferenceSpaceType('local-floor');
+      if (o.foveation != null) renderer.xr.setFoveation(o.foveation);
+      renderer.domElement.style.display = 'none';
+    }
+    document.body.append(renderer.domElement);
+    if (!peek) await renderer.xr.setSession(session);
+    this.session = session;
+    if (!peek && o.frameRate) this.setFrameRate(o.frameRate);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.4));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 5, 1); scene.add(sun);
+    if (!this.ar) {
+      scene.background = this.bgDefault = new THREE.Color(0x1e2638);
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3a4258 }));
+      floor.position.y = -0.01;
+      const grid = new THREE.GridHelper(30, 30, 0x6677aa, 0x4a5370);
+      scene.add(floor, grid);
+      /** The plain room's floor and grid: a game that moves you about can hide them. */
+      this.floor = [floor, grid];
+    }
+    this.court = new THREE.Group();
+    scene.add(this.court);
+
+    this.setupPanel(session, !!peek);
+
+    this.raycaster = new THREE.Raycaster();
+    this.rays = [0, 1].map(i => {
+      const c = renderer.xr.getController(i);
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+        new THREE.LineBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.7 }));
+      line.scale.z = 2;
+      line.visible = !peek;
+      c.add(line);
+      c.userData.line = line;
+      c.addEventListener('connected', (e) => { this.hands[i].src = e.data; line.visible = !e.data.hand; });
+      c.addEventListener('disconnected', () => { this.hands[i].src = null; this.hands[i].ok = false; });
+      c.addEventListener('select', () => this.onSelect(i));
+      // Bare hands have no buttons: a grab toggles the panel, unless the game grabs (grabMode).
+      c.addEventListener('squeeze', () => { if (this.grabMode || !this.hands[i].src?.hand) return; this.togglePanel(); });
+      scene.add(c);
+      return c;
+    });
+    this.grips = [0, 1].map(i => { const g = renderer.xr.getControllerGrip(i); scene.add(g); return g; });
+    this.handObjs = [0, 1].map(i => { const h = renderer.xr.getHand(i); scene.add(h); return h; });
+    this.palms = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.045, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })); scene.add(m); return m; });
+    this.reticle = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.06, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd36b }));
+    this.reticle.visible = false;
+    scene.add(this.reticle);
+    this.markers = [];
+
+    let last = performance.now();
+    if (!peek) session.requestReferenceSpace('bounded-floor').then(rs => { this.boundedSpace = rs; }, () => {});
+    renderer.setAnimationLoop((time, frame) => {
+      const t = performance.now(), dt = Math.min(0.1, (t - last) / 1000);
+      last = t;
+      this.frames = (this.frames ?? 0) + 1;
+      // The boundary can arrive a few frames late.
+      if (frame && this.boundedSpace && !this.bounds && (this.boundsTries = (this.boundsTries ?? 0) + 1) < 300) { try { this.readBounds(frame); } catch { this.boundedSpace = null; } }
+      this.track(dt);
+      this.menuButtons();
+      this.locomote(dt);
+      this.hover();
+      this.placePanel(false, dt);
+      if (frame && this.quad) { try { this.drawQuad(frame); } catch (e) { console.warn('roomxr: quad layer off', e); this.dropQuad(); } }
+      for (const fn of this.listeners) { try { fn(dt, frame); } catch (e) { console.error(e); } }
+      renderer.render(scene, this.camera);
+      this.measure(dt);
+    });
+    session.addEventListener('end', () => {
+      renderer.setAnimationLoop(null);
+      renderer.dispose();
+      renderer.domElement.remove();
+      this.session = null;
+      this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
+      this.onEnd?.();
+    });
+    if (!this.align.mode) { if (peek) this.align.mode = 'quick'; this.quickPlace(null); }
+    return this;
+  }
+
+  peekSession() {
+    const s = new EventTarget();
+    s.end = async () => s.dispatchEvent(new Event('end'));
+    return s;
+  }
+
+  get presenting() { return !!this.session; }
+  end() { this.session?.end().catch(() => {}); }
+  /** Run fn(dt, xrFrame) every frame, before drawing. Returns a function that stops it. */
+  onFrame(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+
+  /** Ask for a refresh rate the headset supports (the nearest one at or below hz). */
+  setFrameRate(hz) {
+    const s = this.session, rates = s?.supportedFrameRates;
+    if (!s?.updateTargetFrameRate || !rates?.length) return false;
+    const ok = [...rates].filter(r => r <= hz).sort((a, b) => b - a)[0] ?? Math.min(...rates);
+    s.updateTargetFrameRate(ok).catch(() => {});
+    return ok;
+  }
+
+  // ---------- performance ----------
+  /** Last frame's cost (both eyes) and peaks since perfReset(); textures/geometries alive on the GPU
+   *  (a count that only climbs is a leak); slow frames over 1.5 refresh intervals. */
+  measure(dt) {
+    const r = this.renderer.info, p = this.perf ??= { calls: 0, tris: 0, peakCalls: 0, peakTris: 0, tex: 0, geo: 0, slow: 0, n: 0 };
+    p.calls = r.render.calls; p.tris = r.render.triangles;
+    p.peakCalls = Math.max(p.peakCalls, p.calls); p.peakTris = Math.max(p.peakTris, p.tris);
+    p.tex = r.memory.textures; p.geo = r.memory.geometries;
+    if (dt > 1.5 / (this.session?.frameRate || 72)) p.slow++;
+    p.n++;
+  }
+  perfReset() { this.perf = null; }
+
+  // ---------- the panel ----------
+  setupPanel(session, peek) {
+    const c = this.o.panelCanvas;
+    if (!c) return;
+    this.panelTex = new THREE.CanvasTexture(c);
+    this.panelTex.colorSpace = THREE.SRGBColorSpace;
+    this.panel = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_H * c.width / c.height, PANEL_H), new THREE.MeshBasicMaterial({ map: this.panelTex, transparent: true }));
+    this.scene.add(this.panel);
+    this.placePanel(true);
+    if (!peek) this.setupQuad(session);
+  }
+  /** Call after redrawing the panel canvas. */
+  panelChanged() { if (this.panelTex) this.panelTex.needsUpdate = true; this.quadDirty = true; }
+
+  // The compositor draws a quad layer straight from its own texture rather than resampling it through the
+  // 3D scene, so panel text is much sharper. The mesh stays (rays hit it) but only cuts a hole in the
+  // scene, so hands and rays in front of the panel still show.
+  setupQuad(session) {
+    try {
+      const xr = this.renderer.xr, base = xr.getBaseLayer?.();
+      if (!this.o.layers || typeof XRProjectionLayer === 'undefined' || !(base instanceof XRProjectionLayer)) return;
+      const binding = xr.getBinding?.();
+      if (!binding?.createQuadLayer) return;
+      const c = this.o.panelCanvas, w = PANEL_H * c.width / c.height;
+      this.quad = binding.createQuadLayer({ space: xr.getReferenceSpace(), viewPixelWidth: c.width, viewPixelHeight: c.height, width: w / 2, height: PANEL_H / 2, layout: 'mono' });
+      this.quadBase = base; this.quadOn = false; this.quadDirty = true;
+      this.panel.material = new THREE.MeshBasicMaterial({ map: this.panelTex, alphaTest: 0.5, transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.ZeroFactor });
+      this.layered = true;
+    } catch (e) { console.warn('roomxr: quad layer', e); this.quad = null; }
+  }
+  dropQuad() {
+    try { this.session?.updateRenderState({ layers: [this.quadBase] }); } catch {}
+    this.quad = null; this.layered = false;
+    this.panel.material = new THREE.MeshBasicMaterial({ map: this.panelTex, transparent: true });
+  }
+  drawQuad(frame) {
+    const on = !!this.panel.visible;
+    if (on !== this.quadOn) { this.quadOn = on; this.session.updateRenderState({ layers: on ? [this.quad, this.quadBase] : [this.quadBase] }); }
+    if (!on) return;
+    const p = this.panel.position, q = this.panel.quaternion;
+    this.quad.transform = new XRRigidTransform({ x: p.x, y: p.y, z: p.z }, { x: q.x, y: q.y, z: q.z, w: q.w });
+    if (!this.quadDirty && !this.quad.needsRedraw) return;
+    const gl = this.renderer.getContext(), sub = this.renderer.xr.getBinding().getSubImage(this.quad, frame), c = this.o.panelCanvas;
+    this.renderer.state.bindTexture(gl.TEXTURE_2D, sub.colorTexture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    this.renderer.state.bindTexture(gl.TEXTURE_2D, null);
+    this.quadDirty = false;
+  }
+
+  togglePanel(open = !this.panelOpen) { this.panelOpen = open; this.placePanel(true); }
+  /** The panel follows your gaze lazily: 0.75 m ahead, a little below eye height. */
+  placePanel(snap, dt = 0) {
+    if (!this.panel) return;
+    this.panel.visible = this.panelOpen;
+    if (!this.panelOpen) return;
+    const { head, fwd } = this.headFlat();
+    const want = head.clone().addScaledVector(fwd, 0.75); want.y = head.y - 0.15;
+    if (snap || this.panel.position.distanceTo(want) > 0.6) this.panel.position.copy(want);
+    else this.panel.position.lerp(want, Math.min(1, dt * 1.5));
+    this.panel.lookAt(head.x, this.panel.position.y, head.z);
+  }
+  hitPanel(i) {
+    if (!this.panel?.visible) return null;
+    const c = this.rays[i];
+    const m = new THREE.Matrix4().extractRotation(c.matrixWorld);
+    this.raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+    this.raycaster.ray.direction.set(0, 0, -1).applyMatrix4(m);
+    return this.raycaster.intersectObject(this.panel)[0] || null;
+  }
+  hover() {
+    if (!this.panel) return;
+    let any = false;
+    this.rays.forEach((c, i) => {
+      const hit = this.hitPanel(i);
+      c.userData.line.scale.z = hit ? hit.distance : 2;
+      if (hit?.uv && !any) {
+        any = true;
+        this.o.onPanelHover?.(hit.uv.x, hit.uv.y);
+        const ax = this.hands[i].src?.gamepad?.axes;
+        if (ax && Math.abs(ax[3] || 0) > 0.2) this.o.onPanelScroll?.(ax[3] * 18);
+      }
+    });
+    if (!any) this.o.onPanelHover?.(null);
+  }
+
+  // ---------- selecting: panel taps, or marking the floor tapes ----------
+  onSelect(i) {
+    const hit = this.hitPanel(i);
+    if (hit?.uv) { this.o.onPanelClick?.(hit.uv.x, hit.uv.y); return; }
+    if (this.align.mode === 'marks' && this.align.step > 0) {
+      const p = this.pointer(i);
+      if (!p) return;
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.01, 20), new THREE.MeshBasicMaterial({ color: this.align.step === 1 ? 0x3d8bff : 0xff5a4f }));
+      m.position.set(p.x, 0.005, p.z);
+      this.scene.add(m); this.markers.push(m);
+      this.pulse(i);
+      if (this.align.step === 1) { this.align.m1 = p.clone(); this.align.step = 2; }
+      else {
+        const a = this.align.m1, b = p.clone();
+        if (a.distanceTo(b) < 0.5) { this.align.step = 1; this.clearMarkers(); this.alignNote = 'The tapes need to be at least half a metre apart. Try again.'; }
+        else { this.setFrame(a, b); this.align.step = 0; this.alignNote = ''; setTimeout(() => this.clearMarkers(), 1500); }
+      }
+      this.onAlignChange?.();
+    }
+  }
+  clearMarkers() { for (const m of this.markers) this.scene.remove(m); this.markers = []; }
+  /** Where hand i points at the floor: the index fingertip, or the controller grip. */
+  pointer(i) {
+    const tip = this.handObjs[i]?.joints?.['index-finger-tip'];
+    if (this.hands[i].src?.hand && tip && tip.visible !== false) return tip.getWorldPosition(new THREE.Vector3());
+    return this.grips[i]?.getWorldPosition(new THREE.Vector3()) ?? null;
+  }
+
+  // ---------- the court frame ----------
+  /** Start marking the two floor tapes (the next two trigger pulls or pinches on the floor). */
+  startMarking() { this.align = { mode: 'marks', step: 1, m1: null }; this.clearMarkers(); this.onAlignChange?.(); }
+  /** Quick setup: the court in front of you, for side (null, 0 = facing +z... see quickPlace). */
+  useQuickSetup(side = this.side ?? null) { this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.onAlignChange?.(); }
+
+  /** The court from two floor points: origin halfway between, +x from a to b. */
+  setFrame(a, b) {
+    const dx = b.x - a.x, dz = b.z - a.z;
+    this.court.position.set((a.x + b.x) / 2, 0, (a.z + b.z) / 2);
+    this.court.rotation.set(0, Math.atan2(-dz, dx), 0);
+    this.court.updateMatrixWorld(true);
+  }
+
+  /** Quick setup: the court origin depth court-metres ahead, you on side 0 (+z half) or 1 (-z half). */
+  quickPlace(side, depth = this.quickDepth ?? 1.1) {
+    if (this.align.mode === 'marks' && this.align.step === 0 && this.align.m1) return;   // the tapes win
+    if (!this.renderer) return;
+    this.side = side;
+    const { head, fwd } = this.headFlat();
+    const o = head.clone().addScaledVector(fwd, depth * (this.court.scale.x || 1));
+    this.court.position.set(o.x, 0, o.z);
+    this.court.rotation.set(0, side === 1 ? Math.atan2(fwd.x, fwd.z) : Math.atan2(-fwd.x, -fwd.z), 0);
+    this.court.updateMatrixWorld(true);
+    const mid = this.fit && this.boundsMid();   // a game that fits itself goes in the middle of the boundary
+    if (mid) {
+      const f = this.fit, c = this.court.localToWorld(new THREE.Vector3((f.x0 + f.x1) / 2, 0, (f.z0 + f.z1) / 2));
+      this.court.position.x += mid.x - c.x; this.court.position.z += mid.z - c.z;
+      this.court.updateMatrixWorld(true);
+    }
+  }
+  /** quickPlace, choosing quick setup if nobody chose a setup yet. */
+  placeQuick(side = null) {
+    this.quickPlace(side);
+    if (!this.align.mode) { this.align.mode = 'quick'; this.onAlignChange?.(); }
+  }
+  get aligned() { return this.align.mode === 'quick' || (this.align.mode === 'marks' && this.align.step === 0 && !!this.align.m1); }
+
+  // ---------- room fit ----------
+  readBounds(frame) {
+    const pose = frame.getPose(this.boundedSpace, this.renderer.xr.getReferenceSpace());
+    if (!pose) return;
+    const m = new THREE.Matrix4().fromArray(pose.transform.matrix);
+    this.bounds = [...(this.boundedSpace.boundsGeometry || [])].map(p => new THREE.Vector3(p.x, 0, p.z).applyMatrix4(m));
+    if (this.bounds.length < 3) { this.bounds = null; return; }
+    this.applyFit();
+  }
+  /** The middle of the boundary (area-weighted), or null without one. */
+  boundsMid() {
+    const b = this.bounds;
+    if (!b?.length) return null;
+    let a = 0, x = 0, z = 0;
+    for (let i = 0; i < b.length; i++) {
+      const p = b[i], q = b[(i + 1) % b.length], k = p.x * q.z - q.x * p.z;
+      a += k; x += (p.x + q.x) * k; z += (p.z + q.z) * k;
+    }
+    return Math.abs(a) < 1e-6 ? null : { x: x / (3 * a), z: z / (3 * a) };
+  }
+  autoScale() {
+    const f = this.fit, b = this.bounds;
+    if (!f || !b?.length) return 1;
+    const yaw = this.court.rotation.y, ax = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), az = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+    const span = (a) => { const d = b.map(p => p.dot(a)); return Math.max(...d) - Math.min(...d); };
+    const k = Math.min(span(ax) * 0.9 / (f.x1 - f.x0), span(az) * 0.9 / (f.z1 - f.z0));
+    return Math.max(0.25, Math.min(1, Math.floor(k * 20) / 20));
+  }
+  /** 'auto' or a fixed scale (remembered on this headset). */
+  setFit(mode) { this.fitMode = String(mode); this.save('fit', this.fitMode); this.applyFit(); }
+  applyFit() {
+    let s = !this.fit ? 1 : this.fitMode === 'auto' ? this.autoScale() : Math.max(0.25, Math.min(1, Number(this.fitMode) || 1));
+    if (!Number.isFinite(s)) s = 1;
+    if (s === this.fitScale && this.court?.scale.x === s) return;
+    this.fitScale = s;
+    if (!this.court) return;
+    this.court.scale.setScalar(s);
+    this.court.updateMatrixWorld(true);
+    if (this.align.mode === 'quick') this.quickPlace(this.side ?? null);
+    this.onAlignChange?.();
+  }
+  /** How much floor the game needs, as a court-frame rectangle { x0, x1, z0, z1 }; null: it doesn't shrink. */
+  setFitArea(area) { this.fit = area; this.applyFit(); }
+
+  // ---------- tracking ----------
+  track(dt) {
+    this.court.updateMatrixWorld(true);
+    this.hands.forEach((hd, i) => {
+      let p = null;
+      const h = this.handObjs[i];
+      if (hd.src?.hand && h?.joints?.wrist && h.joints['middle-finger-phalanx-proximal']) {
+        const w = h.joints.wrist.getWorldPosition(new THREE.Vector3());
+        const m = h.joints['middle-finger-phalanx-proximal'].getWorldPosition(new THREE.Vector3());
+        if (w.lengthSq() > 0 && m.lengthSq() > 0) p = w.lerp(m, 0.6);   // the palm
+      } else if (hd.src && this.grips[i].visible !== false) p = this.grips[i].getWorldPosition(new THREE.Vector3());
+      hd.ok = !!p;
+      this.palms[i].visible = hd.ok;
+      if (!p) { hd.first = true; hd.hist = []; return; }
+      this.palms[i].position.copy(p);
+      const local = this.court.worldToLocal(p.clone());
+      if (hd.first) { hd.prev.copy(local); hd.vel.set(0, 0, 0); hd.first = false; }
+      const raw = local.clone().sub(hd.prev).divideScalar(Math.max(dt, 1 / 120));
+      hd.vel.lerp(raw, 0.6);
+      hd.prev.copy(hd.pos.copy(local));
+      const now = performance.now();
+      hd.hist.push({ t: now, v: hd.vel.clone() });
+      while (hd.hist.length && now - hd.hist[0].t > 160) hd.hist.shift();
+    });
+    if (this.align.mode === 'marks' && this.align.step > 0) {
+      const p = this.pointer(this.hands[1].ok ? 1 : 0);
+      this.reticle.visible = !!p;
+      if (p) this.reticle.position.set(p.x, 0.004, p.z);
+    } else this.reticle.visible = false;
+  }
+
+  /** Stick walking: left stick slides, right stick snap-turns. It moves the court, not you, so the game
+   *  sees ordinary walking. Quick setup only: on floor tapes others share your real room. */
+  locomote(dt) {
+    if (!this.walk || this.align.mode === 'marks' || !this.renderer) return;
+    const { head, fwd } = this.headFlat();
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    this.hands.forEach((hd, i) => {
+      const src = hd.src, ax = !src || src.hand ? null : src.gamepad?.axes;
+      if (!ax || this.hitPanel(i)) return;   // pointing at the panel, the stick scrolls it
+      const x = ax[2] || 0, y = ax[3] || 0;
+      if (src.handedness === 'left') {
+        if (Math.hypot(x, y) < 0.2) return;
+        this.court.position.sub(fwd.clone().multiplyScalar(-y).addScaledVector(right, x).multiplyScalar(this.walkSpeed * dt));
+      } else {
+        if (Math.abs(x) < 0.3) { hd.turnWas = false; return; }
+        if (hd.turnWas || Math.abs(x) < 0.7) return;
+        hd.turnWas = true;
+        const a = Math.sign(x) * this.snapTurn, rel = this.court.position.clone().sub(head);
+        rel.applyAxisAngle(new THREE.Vector3(0, 1, 0), a);
+        this.court.position.copy(head).add(rel); this.court.position.y = 0;
+        this.court.rotation.y += a;
+      }
+      this.court.updateMatrixWorld(true);
+    });
+  }
+  /** The panel button: ☰ on the left controller (when the browser passes it on: buttons[7]), or B / Y
+   *  (buttons[5]) on either. The grips stay free for games. */
+  menuButtons() {
+    this.hands.forEach((hd) => {
+      const src = hd.src, b = !src || src.hand ? null : src.gamepad?.buttons;
+      const down = !!b && !!(b[5]?.pressed || (src.handedness === 'left' && b[7]?.pressed));
+      if (down && !hd.menuWas) this.togglePanel();
+      hd.menuWas = down;
+    });
+  }
+
+  /** Head position and level forward direction, in world space. */
+  headFlat() {
+    const cam = this.renderer.xr.getCamera();
+    const head = cam.getWorldPosition(new THREE.Vector3()), fwd = cam.getWorldDirection(new THREE.Vector3());
+    fwd.y = 0; if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1); fwd.normalize();
+    return { head, fwd };
+  }
+  /** Head pose in court coordinates: [x, y, z, qx, qy, qz, qw]. */
+  headPose() {
+    const cam = this.renderer.xr.getCamera();
+    const p = cam.getWorldPosition(new THREE.Vector3()), q = cam.getWorldQuaternion(new THREE.Quaternion());
+    const lp = this.court.worldToLocal(p);
+    const cq = this.court.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(q);
+    return [lp.x, lp.y, lp.z, cq.x, cq.y, cq.z, cq.w];
+  }
+
+  /** A haptic buzz on controller i (no-op on bare hands). */
+  pulse(i, strength = 0.6, ms = 40) {
+    try { this.hands[i].src?.gamepad?.hapticActuators?.[0]?.pulse(strength, ms); } catch {}
+  }
+  /** The velocity to throw with when hand i lets go: the fastest moment of the last ~0.1 s heading the
+   *  way you face, not the release frame itself (people let go late, as the arm is already slowing). */
+  throwVel(i, ms = 110) {
+    const hd = this.hands[i], now = performance.now();
+    const all = hd.hist.filter(s => now - s.t <= ms);
+    if (!all.length) return hd.vel.clone();
+    const q = this.court.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const fwd = this.renderer.xr.getCamera().getWorldDirection(new THREE.Vector3()).applyQuaternion(q).setY(0);
+    const ahead = fwd.lengthSq() < 1e-4 ? all : all.filter(s => s.v.dot(fwd) > 0), hs = ahead.length ? ahead : all;
+    let k = 0;
+    hs.forEach((s, j) => { if (s.v.lengthSq() > hs[k].v.lengthSq()) k = j; });
+    const near = hs.slice(Math.max(0, k - 1), k + 2), v = new THREE.Vector3();
+    near.forEach(s => v.add(s.v));
+    return v.divideScalar(near.length);
+  }
+  /** Is hand i grabbing? Grip or trigger on a controller; thumb and index pinched on a tracked hand. */
+  grabbing(i) {
+    const src = this.hands[i].src;
+    if (!src) return false;
+    if (src.hand) {
+      const j = this.handObjs[i]?.joints, a = j?.['thumb-tip'], b = j?.['index-finger-tip'];
+      if (!a || !b || a.visible === false || b.visible === false) return false;
+      return a.getWorldPosition(new THREE.Vector3()).distanceTo(b.getWorldPosition(new THREE.Vector3())) < 0.025;
+    }
+    const bt = src.gamepad?.buttons;
+    return !!(bt?.[1]?.pressed || bt?.[0]?.pressed);
+  }
+  setPalmColor(hex) { for (const p of this.palms ?? []) p.material.color.set(hex); }
+
+  /** Put back what a game changed on the kit (call when a game ends and another may start). */
+  resetGame() {
+    this.quickDepth = undefined;
+    this.grabMode = false;
+    this.walk = false;
+    this.setPalmColor(0xffffff);
+    if (this.scene) { this.scene.background = this.ar ? null : this.bgDefault ?? null; this.scene.fog = null; }
+    for (const f of this.floor ?? []) f.visible = true;
+    if (this.court) this.court.position.y = 0;
+    if (this.fit) this.setFitArea(null);
+  }
+}
