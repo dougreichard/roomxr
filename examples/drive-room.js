@@ -1,7 +1,8 @@
 // The real room, in the emulator (needs a furnished room and ?planes):
 //   npx roomxr-check "http://localhost:4391/examples/?planes" --room=sunlit_living_room --drive=examples/drive-room.js --secs=60
 // Floor tapes: mark two, leave VR, come back: the court is back on them without marking (a persistent anchor).
-// Tables: ask for a tabletop at 0.75 m and the court moves onto the room's table, its top on the real one.
+// Tables: ask for a tabletop at 0.75 m and the court moves onto the room's table, its top on the real one;
+// with tapes down too, and back on the tapes after.
 (async () => {
   const steps = [], ok = (name, v, note = '') => steps.push(`${name}: ${v ? 'ok' : 'NO'}${note ? ' ' + note : ''}`);
   H.result = () => ({ pass: false, why: 'still running', steps });
@@ -35,6 +36,14 @@
     ok('back in VR', await until(() => k.presenting && k.frames > 5));
     ok('tapes remembered', await until(() => k.align.mode === 'marks' && k.aligned), k.alignNote ?? '');
     ok('court on the tapes again', k.court.position.distanceTo(at) < 0.02 && Math.abs(k.court.rotation.y - yaw) < 0.01, `${k.court.position.distanceTo(at).toFixed(3)} m`);
+
+    // A table game with tapes down: the court still goes on the table, and the anchor doesn't pull it back.
+    k.setTableTop(0.75);
+    const t2 = k.table; await H.wait(500);
+    ok('table with tapes', !!t2 && Math.abs(k.court.position.y + 0.75 - t2.y) < 0.01, t2 ? `top ${t2.y.toFixed(2)}` : 'no table');
+    ok('anchor leaves it there', !!t2 && k.court.position.distanceTo(at) > 0.05);
+    k.setTableTop(null); await H.wait(300);
+    ok('back on the tapes after', k.court.position.distanceTo(at) < 0.02 && k.court.position.y === 0, `${k.court.position.distanceTo(at).toFixed(3)} m`);
   } catch (e) { H.err = String(e?.message || e); }
   H.result = () => ({ pass: !H.err && steps.every(s => s.includes(': ok')), done: true, steps, err: H.err });
 })();

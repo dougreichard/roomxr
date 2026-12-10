@@ -65,7 +65,8 @@ export class CourtAnchor {
         try { localStorage.setItem(this.key, uuid); } catch {}
       }).catch(() => {});
     }
-    if (!this.anchor) return;
+    // paused: the court was moved on purpose (a table game put it on a real table); don't pull it back.
+    if (!this.anchor || this.paused) return;
     const pose = frame.getPose(this.anchor.anchorSpace, ref);
     if (!pose) {   // not located yet (or lost for a moment): keep the last pose. A restored anchor that never
       // turns up (another room, or the headset lost its map) is given up after a few seconds.

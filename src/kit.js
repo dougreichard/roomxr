@@ -196,7 +196,7 @@ export class RoomKit {
     }
     if (!peek && this.o.planes) {
       this.planes = new RoomPlanes(this);
-      this.planes.onChange = () => { if (this.tableTop != null && !this.table && this.align.mode === 'quick') this.quickPlace(this.side ?? null); };
+      this.planes.onChange = () => { if (this.tableTop != null && !this.table) { if (this.align.mode === 'quick') this.quickPlace(this.side ?? null); else this.onTable(); } };
     }
     this.setComfort(this.o.comfort);
 
@@ -464,6 +464,7 @@ export class RoomKit {
 
   /** The court from two floor points: origin halfway between, +x from a to b. */
   setFrame(a, b) {
+    this.tableBase = null; if (this.courtAnchor) this.courtAnchor.paused = false;   // new tapes: the court's spot is theirs
     const dx = b.x - a.x, dz = b.z - a.z;
     this.court.position.set((a.x + b.x) / 2, 0, (a.z + b.z) / 2);
     this.court.rotation.set(0, Math.atan2(-dz, dx), 0);
@@ -493,17 +494,29 @@ export class RoomKit {
    * lowered so the game's top meets the real one. null turns it off. Passthrough only; this.table says which.
    */
   setTableTop(top) {
-    this.tableTop = top; this.table = null;
+    this.restoreTableBase();
+    this.tableTop = top ?? null; this.table = null;
     if (top == null && this.court) { this.court.position.y = 0; this.court.updateMatrixWorld(true); }
     if (this.align.mode === 'quick') this.quickPlace(this.side ?? null);
+    else if (top != null) this.onTable();
   }
+  /** Floor tapes: put the court back where the tapes had it after a table moved it, and let the anchor track again. */
+  restoreTableBase() {
+    if (this.tableBase && this.court) { this.court.position.copy(this.tableBase); this.court.updateMatrixWorld(true); }
+    this.tableBase = null;
+    if (this.courtAnchor) this.courtAnchor.paused = false;
+  }
+  /** On the nearest real table, with floor tapes too (every headset in the room finds the same table, so they
+   *  still agree); the tapes' anchor pauses meanwhile so it doesn't pull the court back to the floor spot. */
   onTable() {
     if (this.tableTop == null) return;
+    const marks = this.align.mode !== 'quick';
+    if (marks) { this.restoreTableBase(); this.tableBase = this.court.position.clone(); }
     const hit = this.ar && this.planes?.findTable(this.court.position.clone(), { height: this.tableTop });
     const was = this.table;
     this.table = hit ? hit.table : null;
-    if (hit) this.court.position.set(hit.at.x, hit.table.y - this.tableTop * this.court.scale.y, hit.at.z);
-    else this.court.position.y = 0;
+    if (hit) { this.court.position.set(hit.at.x, hit.table.y - this.tableTop * this.court.scale.y, hit.at.z); if (marks && this.courtAnchor) this.courtAnchor.paused = true; }
+    else { this.court.position.y = 0; if (marks) this.tableBase = null; }
     this.court.updateMatrixWorld(true);
     if (!!was !== !!this.table) this.onAlignChange?.();
   }
