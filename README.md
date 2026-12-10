@@ -21,6 +21,8 @@ It came out of a party-game server where 3+ Quests play together in a living roo
 | `posePump`, `poseMsg` | Stream `{ h, l, r }` (head pose, left and right palm) 20× a second, rounded to the millimetre. Palms go by handedness. |
 | `mergeStatic` | Merges static scenery that shares a material into one mesh per material, so hundreds of small pieces become a handful of draw calls. |
 | `tone`, `noise` | Synth sound effects on one shared AudioContext with one volume. |
+| `Vignette` | Comfort: darkens the edges of the view while the sticks slide or turn you. On by default (`comfort: false` turns it off). |
+| `roomxr/testing`, `roomxr-check` | **CI for WebXR:** a headless emulated Quest 3 (Meta's IWER in headless Chrome, driven over DevTools) and scripted wearers that move the head and hands and press buttons. See [Testing](#testing). |
 
 ## Quick start
 
@@ -64,6 +66,33 @@ Every headset has its own idea of where the floor origin is. To share one room, 
 
 Without tapes, `kit.placeQuick(side)` puts the court in front of the wearer. Side 0 or 1 says which half they stand on.
 
+## Testing
+
+`roomxr-check` opens your page in a headless emulated Quest 3, presses your Enter VR button, and passes when the session runs, frames keep coming and the page throws nothing. Add a driver script to play it:
+
+```sh
+npm i -D iwer            # Meta's WebXR emulator (optional peer dependency)
+npx roomxr-check http://localhost:8080/ --drive=test/drive.js --shot=view.png
+```
+
+The driver runs in the page with `H`, a scripted wearer. It works in the kit's court frame:
+
+```js
+(async () => {
+  H.handTo(1, ball.position);                  // right hand onto the ball
+  H.press(1, 'squeeze'); await H.wait(200);
+  H.handTo(1, H.V(0.4, 1.2, -0.5));
+  H.release(1, 'squeeze');
+  await H.click(1, 'b-button');                // B hides the panel
+  H.stick(0, 0, -1); await H.wait(500); H.stick(0, 0, 0);   // walk forward
+  H.result = () => ({ pass: H.kit.panelOpen === false, done: true });
+})();
+```
+
+`H` also has `headTo`, `face`, `aim`, `head()` and `loop(fn)`. [examples/drive.js](examples/drive.js) tests the demo (`npm run check:demo`). It prints one `ROOMXR PASS|FAIL {json}` line, including draw calls and triangles, and exits 0 or 1. Options: `--mode=vr` (a headset without passthrough), `--room=sunlit_living_room` (a furnished passthrough room; needs `@iwer/sem` and `esbuild`), `--head`, `--look`, `--secs`, `--start="expression"`, `--show`. From Node, `import { launch } from 'roomxr/testing'` gives the same headset to your own test runner.
+
+The emulator checks logic, input and rendering, not comfort or frame timing: test those on a headset.
+
 ## Notes on Meta Quest
 
 - **The panel button:** Quest Browser may keep the left ☰ button for itself. B / Y always reach the page, and the wrist button covers bare hands.
@@ -74,13 +103,11 @@ Without tapes, `kit.placeQuick(side)` puts the court in front of the wearer. Sid
 
 ## Status
 
-roomxr 0.1 is extracted from a 25-game shared-headset party server. That code passes in Meta's IWER emulator, but on-headset testing is only starting. The avatar driver and actions are new in this package, and only the avatar driver has unit tests. Expect rough edges on real hardware. Planned next:
+roomxr 0.1 is extracted from a 25-game shared-headset party server. That code passes in Meta's IWER emulator, but on-headset testing is only starting. The avatar driver and actions are new in this package. The avatar driver and merging have unit tests, and the demo passes a scripted emulator check (grab, throw, panel, walking). Expect rough edges on real hardware. Planned next:
 
-- a headless test harness: an emulated Quest in headless Chrome with scripted wearers, for CI
 - persistent anchors, so the floor-tape alignment survives a restart
 - plane detection, so tabletop games snap to a real table
 - cylinder layers for curved panels
-- a sitting mode with height calibration
 
 Issues and pull requests are welcome.
 

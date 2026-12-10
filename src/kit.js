@@ -36,6 +36,7 @@ export class RoomKit {
     this.hands = [0, 1].map(() => ({ pos: new THREE.Vector3(), prev: new THREE.Vector3(), vel: new THREE.Vector3(), ok: false, src: null, first: true, hist: [] }));
     this.panelOpen = true;
     this.fit = null;
+    globalThis.__roomkit = this;   // for roomxr/testing's emulated headset and drivers
     this.fitMode = o.fitMode ?? this.load('fit') ?? 'auto';
     this.fitScale = 1;
     this.alignNote = '';
