@@ -51,6 +51,8 @@ export class RoomKit {
    * @param {boolean} [o.planes] detect the room's planes, for setTableTop() (Quest asks the player first; default false)
    * @param {string} [o.storageKey] localStorage prefix for remembered settings (default 'roomxr')
    * @param {boolean|number} [o.comfort] darken the view's edges during stick walking and snap turns
+   * @param {boolean|string} [o.models] show the real controller and hand models (true: from /xrprofiles, or a
+   *   path): serve @webxr-input-profiles/assets' dist/profiles there (generic-hand included)
    *   (default true; a number 0..1 sets how dark)
    */
   constructor(o = {}) {
@@ -74,8 +76,11 @@ export class RoomKit {
     this.snapTurn = Math.PI / 6;
   }
 
-  load(k) { try { return localStorage.getItem(`${this.o.storageKey}:${k}`); } catch { return null; } }
-  save(k, v) { try { localStorage.setItem(`${this.o.storageKey}:${k}`, String(v)); } catch {} }
+  /** The localStorage key for a remembered setting ('fit', 'comfort', 'seat', 'hz', 'realtable', 'anchor'):
+   *  `${storageKey}:${k}`. Override to keep keys an app already uses. */
+  key(k) { return `${this.o.storageKey}:${k}`; }
+  load(k) { try { return localStorage.getItem(this.key(k)); } catch { return null; } }
+  save(k, v) { try { if (v == null) localStorage.removeItem(this.key(k)); else localStorage.setItem(this.key(k), String(v)); } catch {} }
 
   /** 'ar' (passthrough), 'vr', or null when this browser has no immersive WebXR. */
   static async supported() {
@@ -89,11 +94,11 @@ export class RoomKit {
    * Enter VR. Call from a user gesture (a button click).
    * @param {object} [o]
    * @param {'ar'|'vr'} [o.mode] force a mode (default: passthrough when available)
-   * @param {{head?:number[], look?:number[]}} [o.peek] no headset: draw the scene into the page from a
-   *   still head (head [x,y,z] metres, look [yaw, pitch] degrees). For screenshots and tests.
-   * @param {number} [o.frameRate] ask the headset for this refresh rate (e.g. 72, 90, 120) when it allows
+   * @param {{head?:number[], look?:number[], eye?:number[]}} [o.peek] no headset: draw the scene into the page from a
+   *   still head (head [x,y,z] metres, look [yaw, pitch] degrees; eye [back, up] metres draws from behind it). For screenshots and tests.
+   * @param {number} [o.frameRate] ask the headset for this refresh rate (e.g. 72, 90, 120) when it allows (default: as remembered)
    * @param {number} [o.foveation] fixed foveation 0..1 (three's default is 1: most savings at the edges)
-   * @param {number} [o.seated] start seated, lifted by this many metres (from an earlier setSeated())
+   * @param {number} [o.seated] start seated, lifted by this many metres (default: as setSeated() remembered)
    */
   async start(o = {}) {
     const peek = o.peek || null;
@@ -110,16 +115,21 @@ export class RoomKit {
     const scene = this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.03, 100);
     if (peek) {
-      const [hx, hy, hz] = peek.head ?? [0, 1.6, 0], [yaw, pitch] = peek.look ?? [0, -22];
-      const head = this.peekHead = new THREE.PerspectiveCamera(80, innerWidth / innerHeight, 0.03, 100);
+      const [hx, hy, hz] = peek.head ?? [0, 1.6, 0], [yaw, pitch] = peek.look ?? [0, -22], [back, up] = peek.eye ?? [0, 0];
+      const head = this.peekHead = new THREE.PerspectiveCamera(80, innerWidth / innerHeight, 0.03, 100);   // where the game thinks your head is
       head.position.set(hx, hy, hz);
       head.rotation.set(pitch * Math.PI / 180, yaw * Math.PI / 180, 0, 'YXZ');
       head.updateMatrixWorld(true);
       renderer.xr.getCamera = () => head;
-      this.camera = head;
+      // The picture: from the head, or (eye: [back, up]) a step behind and above it, looking the same way.
+      const cam = this.camera;
+      Object.assign(cam, { fov: 80, aspect: innerWidth / innerHeight });
+      cam.position.copy(head.position).add(new THREE.Vector3(0, up, back).applyEuler(new THREE.Euler(0, head.rotation.y, 0)));
+      cam.quaternion.copy(head.quaternion);
+      cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
       renderer.setSize(innerWidth, innerHeight);
       Object.assign(renderer.domElement.style, { position: 'fixed', inset: '0', zIndex: '50' });
-      addEventListener('resize', () => { head.aspect = innerWidth / innerHeight; head.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+      addEventListener('resize', () => { cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
     } else {
       renderer.xr.enabled = true;
       renderer.xr.setReferenceSpaceType('local-floor');
@@ -132,8 +142,11 @@ export class RoomKit {
     // Recentering (holding the Meta button) moves the whole world: read the boundary again and, with quick setup,
     // put the court in front of the wearer again.
     if (!peek) renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => this.recentered());
-    if (!peek && o.frameRate) this.setFrameRate(o.frameRate);
-    if (!peek && o.seated > 0) this.setSeated(true, o.seated);
+    // Refresh rate and seated lift: as asked, else as remembered on this headset.
+    const hz = o.frameRate ?? Number(this.load('hz'));
+    if (!peek && hz) this.setFrameRate(hz);
+    const seat = o.seated ?? Number(this.load('seat'));
+    if (!peek && seat > 0) { this.seatWant = seat; this.syncSeat(); }
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.4));
     const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 5, 1); scene.add(sun);
@@ -182,6 +195,10 @@ export class RoomKit {
     });
     this.grips = [0, 1].map(i => { const g = renderer.xr.getControllerGrip(i); scene.add(g); return g; });
     this.handObjs = [0, 1].map(i => { const h = renderer.xr.getHand(i); scene.add(h); return h; });
+    // What you hold, as it is (models: true or a path): the headset's own controller models (buttons and stick
+    // move) and a hand that bends with your fingers, from the WebXR input profiles served at that path.
+    if (this.o.models) this.loadInputModels(this.o.models === true ? '/xrprofiles' : this.o.models);
+    // Palm markers (the hit zones): shown until a model has loaded, or always without models.
     this.palms = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.045, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })); scene.add(m); return m; });
     this.reticle = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.06, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd36b }));
     this.reticle.visible = false;
@@ -190,7 +207,7 @@ export class RoomKit {
 
     // The real room: floor tapes remembered from last time (anchors), and tables (planes, when asked for).
     if (!peek && this.o.anchors) {
-      this.courtAnchor = new CourtAnchor(this, { key: `${this.o.storageKey}:anchor`, onRestore: () => {
+      this.courtAnchor = new CourtAnchor(this, { key: this.key('anchor'), onRestore: () => {
         this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() };
         this.alignNote = 'Floor tapes remembered from last time.';
         this.clearMarkers(); this.syncSeat(); this.onAlignChange?.();
@@ -208,7 +225,7 @@ export class RoomKit {
         this.onTable();
       };
     }
-    this.setComfort(this.o.comfort);
+    this.setComfort(this.comfort, false);
 
     let last = performance.now();
     // No boundary: stationary mode (kit.stationary), where a real table must be within reach.
@@ -236,7 +253,7 @@ export class RoomKit {
       renderer.domElement.remove();
       this.session = null;
       this.vignette?.dispose(); this.vignette = null;
-      this.courtAnchor?.dispose(); this.courtAnchor = null; this.tapesAside = null;
+      this.courtAnchor?.dispose(); this.courtAnchor = null; this.tapesAside = null; this.holds = 0;
       this.planes?.dispose(); this.planes = null; this.table = null;
       this.floorSpace = null; this.seatLift = 0;
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
@@ -259,10 +276,11 @@ export class RoomKit {
 
   /** Ask for a refresh rate the headset supports (the nearest one at or below hz). */
   setFrameRate(hz) {
-    const s = this.session, rates = s?.supportedFrameRates;
-    if (!s?.updateTargetFrameRate || !rates?.length) return false;
-    const ok = [...rates].filter(r => r <= hz).sort((a, b) => b - a)[0] ?? Math.min(...rates);
+    const s = this.session, rates = this.rates;
+    if (!s?.updateTargetFrameRate || !rates.length) return 0;
+    const ok = hz ? (rates.filter(r => r <= hz).pop() ?? rates[0]) : rates[0];
     s.updateTargetFrameRate(ok).catch(() => {});
+    this.hz = ok;
     return ok;
   }
   /** Refresh rates this headset offers, lowest first (empty without the API). */
@@ -290,6 +308,7 @@ export class RoomKit {
       lift = Math.max(0, Math.min(1, eye - y));
     }
     this.seatWant = on ? lift : 0;
+    this.save('seat', on ? this.seatWant.toFixed(2) : null);   // remembered for next time
     this.syncSeat();
     return this.seatWant;
   }
@@ -307,13 +326,23 @@ export class RoomKit {
     if (this.quad) this.quad.space = xr.getReferenceSpace();
   }
 
+  /** The comfort setting: as remembered on this headset, else start's option ('off', 'light', 'on' or a strength). */
+  get comfort() {
+    const c = this.load('comfort') ?? this.o.comfort;
+    if (c === false || c === 'off' || c === 0) return 'off';
+    if (c === 'light') return 'light';
+    return Number.isFinite(Number(c)) && c !== true && c !== '' ? Number(c) : 'on';
+  }
   /**
    * Comfort edges (the Vignette) while playing: false or 'off', 'light', true or 'on' (strong), or a strength 0..1.
    * Offer it as a setting: some players want it, some find it gets in the way.
    */
-  setComfort(level) {
-    const strength = level === false || level === 'off' || level === 0 ? 0 : level === 'light' ? 0.5 : typeof level === 'number' ? level : 0.85;
+  setComfort(level, remember = true) {
+    if (level === true) level = 'on'; else if (level === false || level === 0) level = 'off';
+    if (typeof level !== 'number' && !['off', 'light', 'on'].includes(level)) level = 'on';
+    const strength = level === 'off' ? 0 : level === 'light' ? 0.5 : typeof level === 'number' ? level : 0.85;
     this.o.comfort = level;
+    if (remember) this.save('comfort', level);   // the player's choice, remembered
     if (strength && !this.vignette && this.session) this.vignette = new Vignette(this, { strength });
     if (!strength && this.vignette) { this.vignette.dispose(); this.vignette = null; }
     if (this.vignette) this.vignette.strength = strength;
@@ -546,6 +575,7 @@ export class RoomKit {
   // (those only look for the table). Each run is logged in placeLog: { t, why, rule, at: [x, y, z, yaw] }.
   /** What the game wants (see above); placed now. onPlaced() is called after each placing. */
   placeFor(req = {}) {
+    if (req?.own && !this.courtSaved && this.court) this.courtSaved = { p: this.court.position.clone(), r: this.court.rotation.clone() };   // put back by resetGame
     this.placeReq = req ?? {};
     const r = this.place('game');
     if (r && !this.align.mode) { this.align.mode = 'quick'; this.onAlignChange?.(); }
@@ -563,7 +593,7 @@ export class RoomKit {
     if (r.own) { if (!this.renderer) return null; r.own(); return done('game'); }
     if (this.align.mode === 'marks') {
       if (!(this.align.step === 0 && this.align.m1)) return done('marking');
-      if (this.tableTop != null) this.onTable();
+      if (this.tableTop != null) this.onTable(); else { c.position.y = 0; c.updateMatrixWorld(true); }
       r.onPlaced?.();
       return done(this.table ? 'tapes, table' : 'tapes');
     }
@@ -714,7 +744,8 @@ export class RoomKit {
         if (w.lengthSq() > 0 && m.lengthSq() > 0) p = w.lerp(m, 0.6);   // the palm
       } else if (hd.src && this.grips[i].visible !== false) p = this.grips[i].getWorldPosition(new THREE.Vector3());
       hd.ok = !!p;
-      this.palms[i].visible = hd.ok;
+      if (this.ctlModels) this.ctlModels[i].visible = this.handModels[i].visible = this.showModels !== false;
+      this.palms[i].visible = hd.ok && !this.modelShown(i, hd);
       if (!p) { hd.first = true; hd.hist = []; return; }
       this.palms[i].position.copy(p);
       const local = this.court.worldToLocal(p.clone());
@@ -811,24 +842,73 @@ export class RoomKit {
   grabbing(i) {
     const src = this.hands[i].src;
     if (!src) return false;
-    if (src.hand) {
-      const j = this.handObjs[i]?.joints, a = j?.['thumb-tip'], b = j?.['index-finger-tip'];
-      if (!a || !b || a.visible === false || b.visible === false) return false;
-      return a.getWorldPosition(new THREE.Vector3()).distanceTo(b.getWorldPosition(new THREE.Vector3())) < 0.025;
+    if (src.hand) {   // a pinch, or a fist (three fingertips curled to the wrist); a little looser to keep holding
+      const j = this.handObjs[i]?.joints, at = (n) => { const o = j?.[n]; return o && o.visible !== false ? o.getWorldPosition(new THREE.Vector3()) : null; };
+      const a = at('thumb-tip'), b = at('index-finger-tip'), w = at('wrist');
+      const held = !!this.hands[i].held;
+      const pinch = !!a && !!b && a.distanceTo(b) < (held ? 0.045 : 0.025);
+      const curled = w ? ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'].filter(n => { const t = at(n); return t && t.distanceTo(w) < (held ? 0.13 : 0.115); }).length : 0;
+      return (this.hands[i].held = pinch || curled >= 3);
     }
     const bt = src.gamepad?.buttons;
     return !!(bt?.[1]?.pressed || bt?.[0]?.pressed);
   }
-  setPalmColor(hex) { for (const p of this.palms ?? []) p.material.color.set(hex); }
+  /** The palm markers' colour, and the hand models' (skin tinted toward it). */
+  setPalmColor(hex) { this.palmHex = hex; for (const p of this.palms ?? []) p.material.color.set(hex); this.tinted = [null, null]; }
+
+  /** Controller and hand models from the WebXR input profiles at path (start({ models }) does this). */
+  async loadInputModels(path) {
+    const [{ XRControllerModelFactory }, { XRHandModelFactory }] = await Promise.all([
+      import('three/addons/webxr/XRControllerModelFactory.js'), import('three/addons/webxr/XRHandModelFactory.js')]);
+    const cmf = new XRControllerModelFactory(); cmf.setPath(path);
+    const hmf = new XRHandModelFactory(); hmf.setPath(`${path}/generic-hand/`);
+    this.ctlModels = this.grips.map(g => { const m = cmf.createControllerModel(g); g.add(m); return m; });
+    this.handModels = this.handObjs.map(h => { const m = hmf.createHandModel(h, 'mesh'); h.add(m); return m; });
+  }
+  /** Is hand i drawn by its model (so its palm marker can hide)? Tints a hand model the palm colour. */
+  modelShown(i, hd) {
+    if (this.showModels === false) return false;
+    if (hd.src?.hand) {
+      const m = this.handModels?.[i]; if (!m?.children.length) return false;
+      const want = new THREE.Color(this.palmHex ?? 0xffffff).lerp(new THREE.Color(0xf2d6c4), 0.55).getHexString();   // skin, tinted your colour
+      if ((this.tinted ??= [null, null])[i] !== want) { this.tinted[i] = want; m.traverse(o => { if (o.material?.color) o.material.color.set('#' + want); }); }
+      return true;
+    }
+    return !!this.ctlModels?.[i]?.children.length;
+  }
+
+  /** obj[key] = value for this game only: resetGame() puts the old value back. */
+  scoped(obj, key, value) { (this.scopedVals ??= []).push([obj, key, obj[key]]); obj[key] = value; return value; }
+  /** A dark game: the kit's own lights at k of their brightness, its floor grid hidden and the sky bg (a colour),
+   *  in plain VR only (passthrough keeps the real room). Undone by resetGame(). Returns whether it dimmed. */
+  dimWorld(k, bg) {
+    if (this.ar || !this.scene) return false;
+    for (const o of this.scene.children) if (o.isLight) this.scoped(o, 'intensity', o.intensity * k);
+    for (const f of this.floor ?? []) this.scoped(f, 'visible', false);
+    if (bg != null) this.scene.background = new THREE.Color(bg);
+    return true;
+  }
 
   /** Put back what a game changed on the kit (call when a game ends and another may start). */
   resetGame() {
+    for (const [o, k, v] of (this.scopedVals ?? []).reverse()) o[k] = v;
+    this.scopedVals = null;
+    if (this.courtSaved && this.court) {   // a game that placed the court itself (placeFor({ own })): back where it was
+      this.court.position.copy(this.courtSaved.p); this.court.rotation.copy(this.courtSaved.r); this.court.updateMatrixWorld(true);
+    }
+    this.courtSaved = null;
+    this.placeReq = null;
+    this.showModels = undefined;
+    this.drift = false;
+    this.seatable = false; this.syncSeat();
     this.quickDepth = undefined;
     this.grabMode = false;
     this.walk = false;
     this.setPalmColor(0xffffff);
     if (this.scene) { this.scene.background = this.ar ? null : this.bgDefault ?? null; this.scene.fog = null; }
     for (const f of this.floor ?? []) f.visible = true;
+    this.restoreTableBase();
+    this.tableTop = null; this.table = null;
     if (this.court) this.court.position.y = 0;
     if (this.fit) this.setFitArea(null);
   }
