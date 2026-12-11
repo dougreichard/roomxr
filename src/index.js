@@ -9,6 +9,7 @@ export { tone, toneWith, noise, setSfxVolume, sfxVolume } from './sfx.js';
 export { r3, poseMsg, posePump } from './pose.js';
 export { mergeStatic } from './merge.js';
 export { Vignette } from './vignette.js';
+export { HeadVeil } from './veil.js';
 export { CourtAnchor, RoomPlanes } from './room.js';
 export { followHead } from './follow.js';
 export { clearOfEyes } from './fade.js';
