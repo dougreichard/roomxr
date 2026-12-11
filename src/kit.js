@@ -190,7 +190,7 @@ export class RoomKit {
       this.courtAnchor = new CourtAnchor(this, { key: `${this.o.storageKey}:anchor`, onRestore: () => {
         this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() };
         this.alignNote = 'Floor tapes remembered from last time.';
-        this.clearMarkers(); this.onAlignChange?.();
+        this.clearMarkers(); this.syncSeat(); this.onAlignChange?.();
         if (this.tableTop != null) queueMicrotask(() => this.onTable());   // a table game: the real table at the tapes, once the court is there
       } });
       this.courtAnchor.restore();
@@ -295,7 +295,8 @@ export class RoomKit {
   syncSeat() {
     const xr = this.renderer?.xr;
     if (!xr?.isPresenting || !this.session) return;
-    const lift = this.seatWant && (!this.ar || this.seatable) ? this.seatWant : 0;
+    // On floor tapes only a seatable game (a cockpit, a table) lifts you: the others share the real floor.
+    const lift = this.seatWant && (this.seatable || (!this.ar && this.align?.mode !== 'marks')) ? this.seatWant : 0;
     if (lift === (this.seatLift || 0)) return;
     this.floorSpace ??= xr.getReferenceSpace();
     this.seatLift = lift;
@@ -468,7 +469,14 @@ export class RoomKit {
   startMarking() {
     this.courtAnchor?.drop(); try { this.tapesAside?.delete(); } catch {} this.tapesAside = null;
     this.restoreTableBase();
-    if (this.seatWant) this.setSeated(false); this.align = { mode: 'marks', step: 1, m1: null }; this.alignNote = ''; this.clearMarkers(); this.onAlignChange?.();
+    this.align = { mode: 'marks', step: 1, m1: null }; this.alignNote = ''; this.clearMarkers(); this.syncSeat(); this.onAlignChange?.();
+  }
+  /** A game that moves the court itself (seats a cockpit around your head, floats you in zero-G): the floor
+   *  tapes stop pulling the court back until the returned release is called (in the game's dispose). */
+  holdCourt() {
+    this.courtHeld = (this.courtHeld ?? 0) + 1;
+    let done = false;
+    return () => { if (!done) { done = true; this.courtHeld--; } };
   }
   /** Forget the floor tapes saved on this headset (they come back by themselves next session otherwise). */
   forgetTapes() { this.courtAnchor?.drop(true); try { this.tapesAside?.delete(); } catch {} this.tapesAside = null; }
@@ -482,24 +490,23 @@ export class RoomKit {
       else a.drop();   // still being found: let it go (the saved handle stays for next session)
     }
     this.restoreTableBase();
-    this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.onAlignChange?.();
+    this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.syncSeat(); this.onAlignChange?.();
   }
   /** Whether backToTapes() has tapes to go back to (set aside this session, or saved on this headset). */
   get hasTapes() { return !!this.tapesAside || !!(this.courtAnchor?.saved && this.courtAnchor.supported); }
   /** The floor tapes again after quick setup: the ones set aside, else the saved ones, else start marking. */
   backToTapes() {
     const a = this.courtAnchor;
-    if (this.seatWant) this.setSeated(false);
     if (a && this.tapesAside) {
       a.anchor = this.tapesAside; this.tapesAside = null;
       this.restoreTableBase();
-      this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() }; this.alignNote = 'Back on your floor tapes.';
+      this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() }; this.alignNote = 'Back on your floor tapes.'; this.syncSeat();
       const off = this.onFrame(() => { off(); this.align.m1 = this.court.position.clone(); if (this.tableTop != null) this.onTable(); this.onAlignChange?.(); });   // once the anchor has moved the court
       this.onAlignChange?.();
       return;
     }
     if (!a?.saved || !a.supported) return this.startMarking();
-    this.align = { mode: 'marks', step: 0, m1: null }; this.alignNote = 'Finding your floor tapes…'; this.onAlignChange?.();
+    this.align = { mode: 'marks', step: 0, m1: null }; this.alignNote = 'Finding your floor tapes…'; this.syncSeat(); this.onAlignChange?.();
     a.restore().then(ok => {
       if (ok || this.align.mode !== 'marks' || this.align.m1) return;
       this.startMarking(); this.alignNote = 'Your old floor tapes weren\'t found: mark them again.'; this.onAlignChange?.();

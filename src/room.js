@@ -66,7 +66,8 @@ export class CourtAnchor {
       }).catch(() => {});
     }
     // paused: the court was moved on purpose (a table game put it on a real table); don't pull it back.
-    if (!this.anchor || this.paused) return;
+    // kit.courtHeld: a game moves the court itself while it runs (a cockpit or zero-G seated around your head).
+    if (!this.anchor || this.paused || this.kit.courtHeld) return;
     const pose = frame.getPose(this.anchor.anchorSpace, ref);
     if (!pose) {   // not located yet (or lost for a moment): keep the last pose. A restored anchor that never
       // turns up (another room, or the headset lost its map) is given up after a few seconds.
