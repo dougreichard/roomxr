@@ -226,6 +226,7 @@ export class RoomKit {
       };
     }
     this.setComfort(this.comfort, false);
+    this.setTurn(this.turn, false);
 
     let last = performance.now();
     // No boundary: stationary mode (kit.stationary), where a real table must be within reach.
@@ -327,6 +328,13 @@ export class RoomKit {
   }
 
   /** The comfort setting: as remembered on this headset, else start's option ('off', 'light', 'on' or a strength). */
+  /** Snap-turn size in degrees (30, 45 or 90), remembered: offer it beside comfort. */
+  get turn() { const d = Number(this.load('turn')); return [30, 45, 90].includes(d) ? d : Math.round(this.snapTurn * 180 / Math.PI); }
+  setTurn(deg, remember = true) {
+    deg = Number(deg); if (!(deg > 0 && deg <= 180)) return;
+    this.snapTurn = deg * Math.PI / 180;
+    if (remember) this.save('turn', deg);
+  }
   get comfort() {
     const c = this.load('comfort') ?? this.o.comfort;
     if (c === false || c === 'off' || c === 0) return 'off';
@@ -749,6 +757,7 @@ export class RoomKit {
       // Lost (a fast throw often outruns hand tracking): keep the recent motion, so letting go now still throws.
       if (!p) { if (!hd.first) hd.lostAt = performance.now(); hd.first = true; return; }
       this.palms[i].position.copy(p);
+      this.palms[i].scale.setScalar((hd.flashUntil ?? 0) > performance.now() ? 1 + 0.6 * hd.flashK : 1);   // pulse() on bare hands
       const local = this.court.worldToLocal(p.clone());
       if (hd.first) { hd.prev.copy(local); hd.vel.set(0, 0, 0); hd.first = false; }
       const raw = local.clone().sub(hd.prev).divideScalar(Math.max(dt, 1 / 120));
@@ -822,7 +831,10 @@ export class RoomKit {
 
   /** A haptic buzz on controller i (no-op on bare hands). */
   pulse(i, strength = 0.6, ms = 40) {
-    try { this.hands[i].src?.gamepad?.hapticActuators?.[0]?.pulse(strength, ms); } catch {}
+    const hd = this.hands[i], act = hd?.src?.gamepad?.hapticActuators?.[0];
+    if (act) { try { act.pulse(strength, ms); } catch {} return; }
+    // Bare hands can't buzz: the hand flashes instead, so a pulse is never feedback only controllers get.
+    if (hd) { hd.flashUntil = performance.now() + Math.max(90, ms * 2); hd.flashK = Math.min(1, 0.4 + strength); }
   }
   /** The velocity to throw with when hand i lets go: the fastest moment of the last ~0.1 s heading the
    *  way you face, not the release frame itself (people let go late, as the arm is already slowing). */
@@ -847,7 +859,7 @@ export class RoomKit {
       const j = this.handObjs[i]?.joints, at = (n) => { const o = j?.[n]; return o && o.visible !== false ? o.getWorldPosition(new THREE.Vector3()) : null; };
       const a = at('thumb-tip'), b = at('index-finger-tip'), w = at('wrist');
       const held = !!this.hands[i].held;
-      const pinch = !!a && !!b && a.distanceTo(b) < (held ? 0.045 : 0.025);
+      const pinch = !!a && !!b && a.distanceTo(b) < (held ? 0.05 : 0.03);   // tracking jitters a few mm: not too strict
       const curled = w ? ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'].filter(n => { const t = at(n); return t && t.distanceTo(w) < (held ? 0.13 : 0.115); }).length : 0;
       return (this.hands[i].held = pinch || curled >= 3);
     }
@@ -871,7 +883,9 @@ export class RoomKit {
     if (this.showModels === false) return false;
     if (hd.src?.hand) {
       const m = this.handModels?.[i]; if (!m?.children.length) return false;
-      const want = new THREE.Color(this.palmHex ?? 0xffffff).lerp(new THREE.Color(0xf2d6c4), 0.55).getHexString();   // skin, tinted your colour
+      const col = new THREE.Color(this.palmHex ?? 0xffffff).lerp(new THREE.Color(0xf2d6c4), 0.55);   // skin, tinted your colour
+      if ((hd.flashUntil ?? 0) > performance.now()) col.lerp(new THREE.Color(0xffffff), 0.7 * hd.flashK);   // pulse() on bare hands: a flash
+      const want = col.getHexString();
       if ((this.tinted ??= [null, null])[i] !== want) { this.tinted[i] = want; m.traverse(o => { if (o.material?.color) o.material.color.set('#' + want); }); }
       return true;
     }
