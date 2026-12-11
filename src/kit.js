@@ -327,7 +327,6 @@ export class RoomKit {
     if (this.quad) this.quad.space = xr.getReferenceSpace();
   }
 
-  /** The comfort setting: as remembered on this headset, else start's option ('off', 'light', 'on' or a strength). */
   /** Snap-turn size in degrees (30, 45 or 90), remembered: offer it beside comfort. */
   get turn() { const d = Number(this.load('turn')); return [30, 45, 90].includes(d) ? d : Math.round(this.snapTurn * 180 / Math.PI); }
   setTurn(deg, remember = true) {
@@ -335,6 +334,7 @@ export class RoomKit {
     this.snapTurn = deg * Math.PI / 180;
     if (remember) this.save('turn', deg);
   }
+  /** The comfort setting: as remembered on this headset, else start's option ('off', 'light', 'on' or a strength). */
   get comfort() {
     const c = this.load('comfort') ?? this.o.comfort;
     if (c === false || c === 'off' || c === 0) return 'off';
