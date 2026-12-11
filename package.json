@@ -1,6 +1,6 @@
 {
   "name": "roomxr",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Shared-room WebXR for three.js: several headsets in one real room on one court, hands-only play, avatars that move like their wearers, sharp panels on Meta Quest.",
   "keywords": [
     "webxr",
@@ -46,7 +46,7 @@
     "./fade": "./src/fade.js"
   },
   "bin": {
-    "roomxr-check": "./bin/roomxr-check.js"
+    "roomxr-check": "bin/roomxr-check.js"
   },
   "files": [
     "src",
