@@ -129,6 +129,9 @@ export class RoomKit {
     document.body.append(renderer.domElement);
     if (!peek) await renderer.xr.setSession(session);
     this.session = session;
+    // Recentering (holding the Meta button) moves the whole world: read the boundary again and, with quick setup,
+    // put the court in front of the wearer again.
+    if (!peek) renderer.xr.getReferenceSpace()?.addEventListener?.('reset', () => this.recentered());
     if (!peek && o.frameRate) this.setFrameRate(o.frameRate);
     if (!peek && o.seated > 0) this.setSeated(true, o.seated);
 
@@ -191,7 +194,7 @@ export class RoomKit {
         this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() };
         this.alignNote = 'Floor tapes remembered from last time.';
         this.clearMarkers(); this.syncSeat(); this.onAlignChange?.();
-        if (this.tableTop != null) queueMicrotask(() => this.onTable());   // a table game: the real table at the tapes, once the court is there
+        queueMicrotask(() => this.place('tapes remembered'));   // once the court is on them (a table game finds its table)
       } });
       this.courtAnchor.restore();
     }
@@ -239,7 +242,7 @@ export class RoomKit {
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
       this.onEnd?.();
     });
-    if (!this.align.mode) { if (peek) this.align.mode = 'quick'; this.quickPlace(null); }
+    if (!this.align.mode) { if (peek) this.align.mode = 'quick'; this.place('enter VR'); }
     return this;
   }
 
@@ -451,7 +454,7 @@ export class RoomKit {
       else {
         const a = this.align.m1, b = p.clone();
         if (a.distanceTo(b) < 0.5) { this.align.step = 1; this.clearMarkers(); this.alignNote = 'The tapes need to be at least half a metre apart. Try again.'; }
-        else { this.setFrame(a, b); this.align.step = 0; this.alignNote = ''; this.courtAnchor?.save(); setTimeout(() => this.clearMarkers(), 1500); }
+        else { this.setFrame(a, b); this.align.step = 0; this.alignNote = ''; this.courtAnchor?.save(); this.place('tapes marked'); setTimeout(() => this.clearMarkers(), 1500); }
       }
       this.onAlignChange?.();
     }
@@ -471,18 +474,21 @@ export class RoomKit {
     this.restoreTableBase();
     this.align = { mode: 'marks', step: 1, m1: null }; this.alignNote = ''; this.clearMarkers(); this.syncSeat(); this.onAlignChange?.();
   }
-  /** A game that moves the court itself (seats a cockpit around your head, floats you in zero-G): the floor
-   *  tapes stop pulling the court back until the returned release is called (in the game's dispose). */
+  /** The floor tapes stop pulling the court back until the returned release is called. Prefer
+   *  placeFor({ own }), which also re-runs your placing on a recenter. */
   holdCourt() {
-    this.courtHeld = (this.courtHeld ?? 0) + 1;
+    this.holds = (this.holds ?? 0) + 1;
     let done = false;
-    return () => { if (!done) { done = true; this.courtHeld--; } };
+    return () => { if (!done) { done = true; this.holds--; } };
   }
+  /** Whether a game holds the court (placeFor({ own }) or holdCourt()): the tapes' anchor leaves it alone. */
+  get courtHeld() { return (this.holds ?? 0) > 0 || !!this.placeReq?.own; }
+  set courtHeld(v) { this.holds = Number(v) || 0; }
   /** Forget the floor tapes saved on this headset (they come back by themselves next session otherwise). */
   forgetTapes() { this.courtAnchor?.drop(true); try { this.tapesAside?.delete(); } catch {} this.tapesAside = null; }
-  /** Quick setup: the court in front of you, for side (null, 0 = facing +z... see quickPlace). The tapes are set
-   *  aside, not forgotten: backToTapes() puts the court on them again without marking. */
-  useQuickSetup(side = this.side ?? null) {
+  /** Quick setup: the court in front of you, as the game asked (placeFor); side, if given, changes the side
+   *  asked for. The tapes are set aside, not forgotten: backToTapes() puts the court on them again without marking. */
+  useQuickSetup(side) {
     const a = this.courtAnchor;
     if (a) {
       a.want = false;
@@ -490,7 +496,8 @@ export class RoomKit {
       else a.drop();   // still being found: let it go (the saved handle stays for next session)
     }
     this.restoreTableBase();
-    this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.quickPlace(side); this.syncSeat(); this.onAlignChange?.();
+    if (side !== undefined && !this.placeReq?.own && !this.placeReq?.stand) this.placeReq = { ...this.placeReq, side };
+    this.align = { mode: 'quick', step: 0, m1: null }; this.clearMarkers(); this.place('quick setup'); this.syncSeat(); this.onAlignChange?.();
   }
   /** Whether backToTapes() has tapes to go back to (set aside this session, or saved on this headset). */
   get hasTapes() { return !!this.tapesAside || !!(this.courtAnchor?.saved && this.courtAnchor.supported); }
@@ -501,7 +508,7 @@ export class RoomKit {
       a.anchor = this.tapesAside; this.tapesAside = null;
       this.restoreTableBase();
       this.align = { mode: 'marks', step: 0, m1: this.court.position.clone() }; this.alignNote = 'Back on your floor tapes.'; this.syncSeat();
-      const off = this.onFrame(() => { off(); this.align.m1 = this.court.position.clone(); if (this.tableTop != null) this.onTable(); this.onAlignChange?.(); });   // once the anchor has moved the court
+      const off = this.onFrame(() => { off(); this.align.m1 = this.court.position.clone(); this.place('back to tapes'); this.onAlignChange?.(); });   // once the anchor has moved the court
       this.onAlignChange?.();
       return;
     }
@@ -522,23 +529,77 @@ export class RoomKit {
     this.court.updateMatrixWorld(true);
   }
 
-  /** Quick setup: the court origin depth court-metres ahead, you on side 0 (+z half) or 1 (-z half). */
-  quickPlace(side, depth = this.quickDepth ?? 1.1) {
-    if (this.align.mode === 'marks' && this.align.step === 0 && this.align.m1) return;   // the tapes win
-    if (!this.renderer) return;
-    this.side = side;
-    const { head, fwd } = this.headFlat();
-    const o = head.clone().addScaledVector(fwd, depth * (this.court.scale.x || 1));
-    this.court.position.set(o.x, 0, o.z);
-    this.court.rotation.set(0, side === 1 ? Math.atan2(fwd.x, fwd.z) : Math.atan2(-fwd.x, -fwd.z), 0);
-    this.court.updateMatrixWorld(true);
-    const mid = this.fit && this.boundsMid();   // a game that fits itself goes in the middle of the boundary
-    if (mid) {
-      const f = this.fit, c = this.court.localToWorld(new THREE.Vector3((f.x0 + f.x1) / 2, 0, (f.z0 + f.z1) / 2));
-      this.court.position.x += mid.x - c.x; this.court.position.z += mid.z - c.z;
-      this.court.updateMatrixWorld(true);
-    }    this.onTable();
+  // ---------- placement: the one place that puts the play area (this.court) where it goes ----------
+  // First match wins:
+  //   1. the game places it itself, placeFor({ own }) (a cockpit seated around your head, zero-G): the floor
+  //      tapes wait meanwhile, and own() runs again on a recenter.
+  //   2. floor tapes, marked or remembered: their anchor holds the court there; only the table step (6) applies.
+  //   3. marking the tapes: left where it is.
+  //   4. quick setup, from where you stand and face now, by the game's request: { side, depth, x } (the court's
+  //      origin depth ahead, you on side 0 (+z half) or 1 (-z half), x along the court) or { stand: { x, z }, yaw }
+  //      (you on that court spot, the court turned by yaw).
+  //   5. a game that fits the room (setFitArea), with no stand: in the middle of the boundary, but only when
+  //      you're inside it (a boundary from before a recenter, or across the room, is ignored).
+  //   6. a table game (setTableTop): onto the nearest real table.
+  // It runs only when something asks: entering VR, placeFor, quick setup, a recenter, the room size or table
+  // setting changing, tapes marked or found. Never per frame, and never because the room's planes updated
+  // (those only look for the table). Each run is logged in placeLog: { t, why, rule, at: [x, y, z, yaw] }.
+  /** What the game wants (see above); placed now. onPlaced() is called after each placing. */
+  placeFor(req = {}) {
+    this.placeReq = req ?? {};
+    const r = this.place('game');
+    if (r && !this.align.mode) { this.align.mode = 'quick'; this.onAlignChange?.(); }
   }
+  /** Place the court now by the rules above; why is kept in placeLog. Returns the rule used. */
+  place(why = '') {
+    if (!this.court) return null;
+    const r = this.placeReq ?? {}, c = this.court;
+    const done = (rule) => {
+      const p = c.position;
+      (this.placeLog ??= []).push({ t: Math.round(performance.now()), why, rule, at: [p.x, p.y, p.z, c.rotation.y].map(v => +v.toFixed(2)) });
+      if (this.placeLog.length > 60) this.placeLog.shift();
+      return rule;
+    };
+    if (r.own) { if (!this.renderer) return null; r.own(); return done('game'); }
+    if (this.align.mode === 'marks') {
+      if (!(this.align.step === 0 && this.align.m1)) return done('marking');
+      if (this.tableTop != null) this.onTable();
+      r.onPlaced?.();
+      return done(this.table ? 'tapes, table' : 'tapes');
+    }
+    if (!this.renderer) return null;
+    const { head, fwd } = this.headFlat();
+    const side = r.side ?? null, k = c.scale.x || 1;
+    this.side = side;
+    c.rotation.set(0, (side === 1 ? Math.atan2(fwd.x, fwd.z) : Math.atan2(-fwd.x, -fwd.z)) + (r.yaw ?? 0), 0);
+    const depth = r.depth ?? this.quickDepth ?? 1.1;
+    const stand = r.stand ?? { x: r.x ?? 0, z: side === 1 ? -depth : depth };
+    const off = new THREE.Vector3(stand.x, 0, stand.z).multiplyScalar(k).applyEuler(c.rotation);
+    c.position.set(head.x - off.x, 0, head.z - off.z);
+    c.updateMatrixWorld(true);
+    let rule = 'quick';
+    const f = this.fit, mid = f && !r.stand && this.boundsMid();
+    if (mid && this.inBounds(head)) {
+      const m = c.localToWorld(new THREE.Vector3((f.x0 + f.x1) / 2, 0, (f.z0 + f.z1) / 2));
+      c.position.x += mid.x - m.x; c.position.z += mid.z - m.z;
+      if (r.x) c.position.sub(new THREE.Vector3(r.x * k, 0, 0).applyEuler(c.rotation));   // still behind your own spot
+      c.updateMatrixWorld(true);
+      rule = 'quick, room middle';
+    }
+    this.onTable(); r.onPlaced?.();
+    return done(this.table ? `${rule}, table` : rule);
+  }
+  /** Whether p (world; x and z) is inside the boundary. */
+  inBounds(p) {
+    const b = this.bounds; if (!b?.length) return false;
+    let inside = false;
+    for (let i = 0, j = b.length - 1; i < b.length; j = i++) {
+      if ((b[i].z > p.z) !== (b[j].z > p.z) && p.x < (b[j].x - b[i].x) * (p.z - b[i].z) / (b[j].z - b[i].z) + b[i].x) inside = !inside;
+    }
+    return inside;
+  }
+  /** Older name: placeFor({ side, depth }), without choosing quick setup. */
+  quickPlace(side, depth) { this.placeReq = { side, depth }; this.place('game'); }
   /**
    * Table games: put the court on a real table. top is the court-frame height the game draws its tabletop at;
    * quick setup then moves the court onto the nearest detected table (start with { planes: true }), lifted or
@@ -548,7 +609,7 @@ export class RoomKit {
     this.restoreTableBase();
     this.tableTop = top ?? null; this.table = null;
     if (top == null && this.court) { this.court.position.y = 0; this.court.updateMatrixWorld(true); }
-    if (this.align.mode === 'quick') this.quickPlace(this.side ?? null);
+    if (this.align.mode === 'quick') this.place('table setting');
     else if (top != null) this.onTable();
   }
   /** Floor tapes: put the court back where the tapes had it after a table moved it, and let the anchor track again. */
@@ -586,11 +647,8 @@ export class RoomKit {
     this.court.updateMatrixWorld(true);
     if (!!was !== !!this.table) this.onAlignChange?.();
   }
-  /** quickPlace, choosing quick setup if nobody chose a setup yet. */
-  placeQuick(side = null) {
-    this.quickPlace(side);
-    if (!this.align.mode) { this.align.mode = 'quick'; this.onAlignChange?.(); }
-  }
+  /** Older name: placeFor({ side }). */
+  placeQuick(side = null) { this.placeFor({ side }); }
   get aligned() { return this.align.mode === 'quick' || (this.align.mode === 'marks' && this.align.step === 0 && !!this.align.m1); }
 
   // ---------- room fit ----------
@@ -601,6 +659,13 @@ export class RoomKit {
     this.bounds = [...(this.boundedSpace.boundsGeometry || [])].map(p => new THREE.Vector3(p.x, 0, p.z).applyMatrix4(m));
     if (this.bounds.length < 3) { this.bounds = null; return; }
     this.applyFit();
+  }
+  /** The wearer recentred: read the boundary again; quick setup places the court in front of them again (a few
+   *  frames later, once the head pose is in the new space). Floor tapes keep their anchor and need nothing. */
+  recentered() {
+    this.bounds = null; this.boundsTries = 0;
+    if (this.align.mode !== 'quick') return;
+    let n = 0; const off = this.onFrame(() => { if (++n < 3) return; off(); this.place('recenter'); this.onAlignChange?.(); });
   }
   /** The middle of the boundary (area-weighted), or null without one. */
   boundsMid() {
@@ -631,7 +696,7 @@ export class RoomKit {
     if (!this.court) return;
     this.court.scale.setScalar(s);
     this.court.updateMatrixWorld(true);
-    if (this.align.mode === 'quick') this.quickPlace(this.side ?? null);
+    if (this.align.mode === 'quick') this.place('room size');
     this.onAlignChange?.();
   }
   /** How much floor the game needs, as a court-frame rectangle { x0, x1, z0, z1 }; null: it doesn't shrink. */

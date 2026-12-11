@@ -38,7 +38,7 @@ import { RoomKit, Actions, WristButton, RigDriver, mannequin, posePump } from 'h
 const kit = new RoomKit();
 enterButton.onclick = async () => {
   await kit.start();                       // passthrough if the headset has it
-  kit.placeQuick();                        // the court in front of you (or let players mark floor tapes)
+  kit.placeFor({ depth: 1.5 });            // the court in front of you (or let players mark floor tapes)
   kit.court.add(myGameObjects);            // build your game in court coordinates
 
   const act = new Actions(kit, { jump: { buttons: ['a', 'x'], gesture: 'flick' } });
@@ -67,13 +67,20 @@ The demo in [`examples/index.html`](https://github.com/dougreichard/roomxr/blob/
 
 Every headset has its own idea of where the floor origin is. To share one room, put two pieces of tape on the floor about 2 m apart. Each player calls `kit.startMarking()` and touches tape 1, then tape 2, with a fingertip or controller (pinch or trigger). The court's origin is then halfway between the tapes, with +x pointing from tape 1 to tape 2, on every headset. Anything you place in `kit.court`, and every pose from `kit.headPose()` or `kit.hands[i].pos`, is in that shared frame. A server can check hits against streamed poses directly.
 
-**Remembered tapes.** After marking, the kit anchors the court with a persistent anchor (`anchors: true`, the default). Next session on the same headset it comes back on the tapes with no marking, and `kit.alignNote` says so. `kit.useQuickSetup()` sets the tapes aside and `kit.backToTapes()` puts the court on them again without marking (`kit.hasTapes` says whether there are any); marking again replaces them, and `kit.forgetTapes()` deletes them. A game that moves the court itself while it runs (a cockpit seated around the player's head, zero-G drifting) calls `const release = kit.holdCourt()` so the tapes stop pulling the court back, and `release()` when it ends.
+**Remembered tapes.** After marking, the kit anchors the court with a persistent anchor (`anchors: true`, the default). Next session on the same headset it comes back on the tapes with no marking, and `kit.alignNote` says so. `kit.useQuickSetup()` sets the tapes aside and `kit.backToTapes()` puts the court on them again without marking (`kit.hasTapes` says whether there are any); marking again replaces them, and `kit.forgetTapes()` deletes them. A game that moves the court itself while it runs (a cockpit seated around the player's head, zero-G drifting) asks for that with `kit.placeFor({ own })` (see below), and the tapes stop pulling the court back.
 
 **Real tables.** Start with `new RoomKit({ planes: true })` and call `kit.setTableTop(0.75)` from a table game (0.75 m being the height the game draws its tabletop at). In passthrough with quick setup, the court moves onto the nearest detected table, preferring one near that height, and up or down so the game's top meets the real one. `kit.table` says which table, or null. The room scan can settle a few seconds in and move every plane; the kit finds the table again when that happens. With no boundary (stationary mode, `kit.stationary`) only a table within 1 m of the player's head counts, since they won't walk to it. `kit.setRealTable(false)` keeps the game's own table (remembered); `kit.realTable` reads it, for a settings switch. Quest asks the player to allow spatial data the first time, so only ask for planes in games that use a table.
 
 **Curved panel.** `panelCurve: true` bends the panel round your head, so its edges are as near as its middle. It's a WebXR cylinder layer where the headset has them, and a textured arc elsewhere; rays hit the arc either way.
 
-Without tapes, `kit.placeQuick(side)` puts the court in front of the wearer. Side 0 or 1 says which half they stand on.
+**Placement.** The kit alone moves the court, and only when something asks: entering VR, `kit.placeFor(request)`, quick setup, a recenter (the headset's reset event), a new room size or table setting, or tapes marked or found. Turning, walking about or the room scan updating never move it. Tell it once what your game wants and it keeps applying that:
+
+- `kit.placeFor({ side, depth, x })`: the court's origin `depth` court-metres in front of the wearer (default `kit.quickDepth` or 1.1), with them on side 0 (the +z half) or 1 (the -z half), `x` along the court.
+- `kit.placeFor({ stand: { x, z }, yaw })`: the wearer stands on that court spot (a lane, a seat), the court turned by `yaw`.
+- `kit.placeFor({ own: fn })`: your game places the court itself in `fn` (a cockpit around the head, zero-G). The tapes wait, and `fn` runs again on a recenter.
+- Any request can add `onPlaced()`, called after each placing (on the tapes too).
+
+Floor tapes win over everything but `own`. A game that fits the room (`setFitArea`) is centred in the boundary, but only when the wearer stands inside it. A table game goes onto the real table. Each placing is logged in `kit.placeLog` (`{ why, rule, at }`), so you can see what moved the court and why. `kit.place(why)` places it again by the current request. `placeQuick(side)` and `quickPlace(side, depth)` still work as short forms.
 
 ## Testing
 
