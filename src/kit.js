@@ -746,7 +746,8 @@ export class RoomKit {
       hd.ok = !!p;
       if (this.ctlModels) this.ctlModels[i].visible = this.handModels[i].visible = this.showModels !== false;
       this.palms[i].visible = hd.ok && !this.modelShown(i, hd);
-      if (!p) { hd.first = true; hd.hist = []; return; }
+      // Lost (a fast throw often outruns hand tracking): keep the recent motion, so letting go now still throws.
+      if (!p) { if (!hd.first) hd.lostAt = performance.now(); hd.first = true; return; }
       this.palms[i].position.copy(p);
       const local = this.court.worldToLocal(p.clone());
       if (hd.first) { hd.prev.copy(local); hd.vel.set(0, 0, 0); hd.first = false; }
@@ -826,7 +827,7 @@ export class RoomKit {
   /** The velocity to throw with when hand i lets go: the fastest moment of the last ~0.1 s heading the
    *  way you face, not the release frame itself (people let go late, as the arm is already slowing). */
   throwVel(i, ms = 110) {
-    const hd = this.hands[i], now = performance.now();
+    const hd = this.hands[i], now = hd.ok ? performance.now() : (hd.lostAt ?? performance.now());   // lost: the moments before
     const all = hd.hist.filter(s => now - s.t <= ms);
     if (!all.length) return hd.vel.clone();
     const q = this.court.getWorldQuaternion(new THREE.Quaternion()).invert();
