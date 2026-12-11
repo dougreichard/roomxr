@@ -74,3 +74,14 @@ test('floor tapes win; a game placing the court itself holds it against them', (
   assert.ok(kit.courtHeld); release(); release();
   assert.ok(!kit.courtHeld);
 });
+
+test('throwVel: a hand that loses tracking mid-throw still throws with the motion just before', () => {
+  const { kit } = setup();
+  const now = performance.now();
+  const hd = { ok: true, hist: [], vel: new THREE.Vector3() };
+  kit.hands = [hd, hd];
+  for (let k = 5; k >= 1; k--) hd.hist.push({ t: now - k * 15, v: new THREE.Vector3(0, 1, -k) });   // the fastest 75 ms ago, slowing since
+  hd.ok = false; hd.lostAt = now;   // tracking lost now
+  const v = kit.throwVel(0);
+  assert.ok(v.length() > 3, `kept its speed: ${v.length().toFixed(2)}`);
+});
