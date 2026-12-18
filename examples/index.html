@@ -11,7 +11,7 @@
   button:disabled { opacity: .5; cursor: default; }
   code { background: #232b3c; padding: 0 .3em; border-radius: .3em; }
 </style>
-<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.187.0/build/three.module.js" } }</script>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.187.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.187.0/examples/jsm/" } }</script>
 </head>
 <body>
 <main>
@@ -52,6 +52,7 @@ const at = (u, v) => buttons.findIndex(b => { const x = u * 800, y = (1 - v) * 5
 
 const kit = new RoomKit({
   panelCanvas: canvas,
+  models: new URL('xrprofiles', location.href).pathname,   // the hand mesh (examples/xrprofiles/generic-hand): a hand is drawn on each controller
   planes: qs.has('planes'),
   panelCurve: qs.has('curved'),   // ?curved: the panel bends round your head (a cylinder layer on Quest)   // ?planes: ask for the room's tables (Quest asks the player to allow spatial data)
   onPanelClick: (u, v) => { const i = at(u, v); if (i >= 0) { tone(880, 0.08, 'triangle', 0.1, 1.2); buttons[i].act(); } },
@@ -102,13 +103,16 @@ async function enter() {
     rig.update({ h: [...flip(pose.h.slice(0, 3)), ...flipQ(pose.h.slice(3))], l: flip(pose.l), r: flip(pose.r) }, dt);
     title.set(`${kit.align.mode === 'marks' ? 'Floor tapes' : 'Quick setup'} · ${kit.perf?.calls ?? 0} draw calls`);
 
-    // Grab and throw.
+    // Grab and throw: kit.hold() puts the ball in the hand (a palm grip: the hand cups it, and it turns with the wrist);
+    // kit.release() gives it back with the same throw velocity as before.
     for (const i of [0, 1]) {
       const h = kit.hands[i];
       if (act.held('grab', i) && h.ok) {
-        if (!held[i]) held[i] = balls.find(b => b.position.distanceTo(h.pos) < 0.15) ?? null;
-        if (held[i]) { held[i].position.copy(h.pos); held[i].userData.v.set(0, 0, 0); }
-      } else if (held[i]) { held[i].userData.v.copy(kit.throwVel(i)); kit.pulse(i, 0.4, 30); tone(300, 0.15, 'sine', 0.1, 1.6); held[i] = null; }
+        if (!held[i]) {
+          const b = balls.find(b => !held.includes(b) && b.position.distanceTo(h.pos) < 0.15);
+          if (b) { kit.hold(i, b, 'palm', { id: 'ball' }); held[i] = b; b.userData.v.set(0, 0, 0); }
+        }
+      } else if (held[i]) { const r = kit.release(i); held[i].userData.v.copy(r.vel); kit.pulse(i, 0.4, 30); tone(300, 0.15, 'sine', 0.1, 1.6); held[i] = null; }
     }
     for (const b of balls) {
       if (held.includes(b)) continue;

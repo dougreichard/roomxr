@@ -14,6 +14,9 @@
 import * as THREE from 'three';
 import { Vignette } from './vignette.js';
 import { CourtAnchor, RoomPlanes } from './room.js';
+import { HandSystem } from './handsys.js';
+import { Podium } from './podium.js';
+import { SpatialAudio } from './spatial.js';
 
 const PANEL_H = 0.62;   // panel height in metres
 const PANEL_DIST = 0.75;   // how far ahead of your eyes it floats
@@ -53,7 +56,9 @@ export class RoomKit {
    * @param {boolean|number} [o.comfort] darken the view's edges during stick walking and snap turns
    * @param {boolean|string} [o.models] show the real controller and hand models (true: from /xrprofiles, or a
    *   path): serve @webxr-input-profiles/assets' dist/profiles there (generic-hand included)
-   *   (default true; a number 0..1 sets how dark)
+   * @param {boolean} [o.handsForControllers] draw a hand where each controller is (open at rest, a fist on squeeze,
+   *   pointing with the trigger finger up) instead of the controller model; false keeps the controller models
+   *   (default true; needs `models`, which serves the hand mesh)
    */
   constructor(o = {}) {
     this.o = { layers: true, storageKey: 'roomxr', comfort: true, anchors: true, planes: false, ...o };
@@ -74,6 +79,10 @@ export class RoomKit {
     this.walk = false;
     this.walkSpeed = 1.4;
     this.snapTurn = Math.PI / 6;
+    /** Draw a hand on each controller instead of the controller's own model (needs start's `models`). May be changed any time. */
+    this.handsForControllers = o.handsForControllers ?? true;
+    /** Hands: the frame things attach to, the hand drawn on a controller, kit.hold() / kit.release(). */
+    this.handsys = new HandSystem(this);
   }
 
   /** The localStorage key for a remembered setting ('fit', 'comfort', 'seat', 'hz', 'realtable', 'anchor'):
@@ -200,6 +209,7 @@ export class RoomKit {
     if (this.o.models) this.loadInputModels(this.o.models === true ? '/xrprofiles' : this.o.models);
     // Palm markers (the hit zones): shown until a model has loaded, or always without models.
     this.palms = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.045, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 })); scene.add(m); return m; });
+    this.handsys.init();
     this.reticle = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.06, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd36b }));
     this.reticle.visible = false;
     scene.add(this.reticle);
@@ -752,7 +762,8 @@ export class RoomKit {
         if (w.lengthSq() > 0 && m.lengthSq() > 0) p = w.lerp(m, 0.6);   // the palm
       } else if (hd.src && this.grips[i].visible !== false) p = this.grips[i].getWorldPosition(new THREE.Vector3());
       hd.ok = !!p;
-      if (this.ctlModels) this.ctlModels[i].visible = this.handModels[i].visible = this.showModels !== false;
+      if (this.handModels) this.handModels[i].visible = this.showModels !== false;
+      if (this.ctlModels) this.ctlModels[i].visible = this.showModels !== false && !hd.ctlHand;
       this.palms[i].visible = hd.ok && !this.modelShown(i, hd);
       // Lost (a fast throw often outruns hand tracking): keep the recent motion, so letting go now still throws.
       if (!p) { if (!hd.first) hd.lostAt = performance.now(); hd.first = true; return; }
@@ -767,6 +778,8 @@ export class RoomKit {
       hd.hist.push({ t: now, v: hd.vel.clone() });
       while (hd.hist.length && now - hd.hist[0].t > 160) hd.hist.shift();
     });
+    this.handsys.update(dt);
+    if (this.makeCtlModels && (this.handsForControllers === false || this.handsys.failed)) this.makeCtlModels();
     if (this.align.mode === 'marks' && this.align.step > 0) {
       const p = this.pointer(this.hands[1].ok ? 1 : 0);
       this.reticle.visible = !!p;
@@ -867,16 +880,17 @@ export class RoomKit {
     return !!(bt?.[1]?.pressed || bt?.[0]?.pressed);
   }
   /** The palm markers' colour, and the hand models' (skin tinted toward it). */
-  setPalmColor(hex) { this.palmHex = hex; for (const p of this.palms ?? []) p.material.color.set(hex); this.tinted = [null, null]; }
+  setPalmColor(hex) { this.palmHex = hex; for (const p of this.palms ?? []) p.material.color.set(hex); this.tinted = [null, null]; this.tintedC = [null, null]; }
 
   /** Controller and hand models from the WebXR input profiles at path (start({ models }) does this). */
   async loadInputModels(path) {
+    this.handsys.setPath(`${path}/generic-hand/`);
     const [{ XRControllerModelFactory }, { XRHandModelFactory }] = await Promise.all([
       import('three/addons/webxr/XRControllerModelFactory.js'), import('three/addons/webxr/XRHandModelFactory.js')]);
-    const cmf = new XRControllerModelFactory(); cmf.setPath(path);
     const hmf = new XRHandModelFactory(); hmf.setPath(`${path}/generic-hand/`);
-    this.ctlModels = this.grips.map(g => { const m = cmf.createControllerModel(g); g.add(m); return m; });
     this.handModels = this.handObjs.map(h => { const m = hmf.createHandModel(h, 'mesh'); h.add(m); return m; });
+    // The controllers' own models only when asked for (handsForControllers = false) or when the hand can't load.
+    this.makeCtlModels = () => { const cmf = new XRControllerModelFactory(); cmf.setPath(path); this.ctlModels = this.grips.map(g => { const m = cmf.createControllerModel(g); g.add(m); return m; }); this.makeCtlModels = null; };
   }
   /** Is hand i drawn by its model (so its palm marker can hide)? Tints a hand model the palm colour. */
   modelShown(i, hd) {
@@ -889,8 +903,51 @@ export class RoomKit {
       if ((this.tinted ??= [null, null])[i] !== want) { this.tinted[i] = want; m.traverse(o => { if (o.material?.color) o.material.color.set('#' + want); }); }
       return true;
     }
+    if (hd.ctlHand && this.handsys.rigs[i]?.group.visible) {   // the hand drawn on a controller: the same skin and flash
+      const col = new THREE.Color(this.palmHex ?? 0xffffff).lerp(new THREE.Color(0xf2d6c4), 0.55);
+      if ((hd.flashUntil ?? 0) > performance.now()) col.lerp(new THREE.Color(0xffffff), 0.7 * hd.flashK);
+      const want = col.getHex();
+      if ((this.tintedC ??= [null, null])[i] !== want) { this.tintedC[i] = want; this.handsys.rigs[i].tint(want); this.handsys.skin = want; }
+      return true;
+    }
     return !!this.ctlModels?.[i]?.children.length;
   }
+
+  // ---------- holding things ----------
+  /**
+   * Put an object in hand i (0 or 1, as kit.hands) in a named grip, which also shapes the hand:
+   * 'palm' (bag, ball), 'fingers' (horseshoe, bola, baton), 'pinch' (pong ball, dart, card),
+   * 'fist' (bottle, stick, handle: putter, racket, sword, wand) or 'two' (two-handed: the other hand follows
+   * along the object). The object turns with the hand. Build it with its origin where the hand holds it
+   * and its handle along Y (see docs/hands.md); hand frame: -Z toward the fingers, +Y toward the thumb.
+   * With bare hands the object snaps to the tracked joints and the hand's shape is left to tracking.
+   * @param {number} i
+   * @param {THREE.Object3D} obj
+   * @param {'palm'|'fingers'|'pinch'|'fist'|'two'} [pose]
+   * @param {object} [o]
+   * @param {string} [o.id] what it is, sent to other players as `holding` by poseMsg
+   * @param {number[]} [o.offset] [n, y, z] extra offset in the hand frame (n: out from the palm)
+   * @param {number[]|THREE.Euler} [o.rot] extra rotation in the hand frame (radians, XYZ)
+   * @param {number} [o.ease] seconds to settle into the hand (default 0.09; 0 snaps)
+   * @param {THREE.Object3D} [o.parent] where release() puts it back (default: where it came from)
+   * @param {string|object} [o.shape] a different hand shape than the grip's ('fist', 'open', { c, tw, tp })
+   * @param {number} [o.off] 'two': the other hand's index (default the other one)
+   * @param {number[]} [o.axis] 'two': the object's own axis that points at the other hand (default [0, 0, -1])
+   */
+  hold(i, obj, pose = 'fist', o = {}) { return this.handsys.hold(i, obj, pose, o); }
+  /**
+   * Let go of what hand i holds. The object goes back to its parent where it is.
+   * @returns {{obj, pos, quat, vel, angVel, pose, id}|null} court coordinates; vel is throwVel(i), the same as a throw uses
+   */
+  release(i, o) { return this.handsys.release(i, o); }
+  /** What hand i holds: { obj, pose, id } or null. */
+  holding(i) { const h = this.hands[i]?.holding; return h ? { obj: h.obj, pose: h.pose, id: h.id } : null; }
+  /** Hand i's shape now: { c: [index, middle, ring, pinky] curls 0..1, tw: thumb over fingers, tp: thumb pinched }. */
+  handShape(i) { return this.handsys.shape(i); }
+  /** The results podium: kit.podium.show({ places: [{ name, score, colour, model? }], headline }, opts). */
+  get podium() { return this._podium ??= new Podium(this); }
+  /** Positional sound: kit.spatial.play(buffer, at, opts); see spatial.js. */
+  get spatial() { return this._spatial ??= new SpatialAudio(this); }
 
   /** obj[key] = value for this game only: resetGame() puts the old value back. */
   scoped(obj, key, value) { (this.scopedVals ??= []).push([obj, key, obj[key]]); obj[key] = value; return value; }
@@ -906,6 +963,8 @@ export class RoomKit {
 
   /** Put back what a game changed on the kit (call when a game ends and another may start). */
   resetGame() {
+    this.handsys.releaseAll();
+    this._podium?.hide();
     for (const [o, k, v] of (this.scopedVals ?? []).reverse()) o[k] = v;
     this.scopedVals = null;
     if (this.courtSaved && this.court) {   // a game that placed the court itself (placeFor({ own })): back where it was

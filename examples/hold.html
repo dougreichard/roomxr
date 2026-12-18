@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roomxr: hands that hold things</title>
+<style>
+  body { margin: 0; font: 18px/1.5 system-ui, sans-serif; background: #141a26; color: #e8ecf4; display: grid; place-items: center; min-height: 100vh; }
+  main { max-width: 36rem; padding: 2rem; }
+  button { font: inherit; font-weight: 700; padding: .8rem 1.4rem; border: 0; border-radius: .6rem; background: #ffd27a; color: #141a26; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  code { background: #232b3c; padding: 0 .3em; border-radius: .3em; }
+</style>
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }</script>
+</head>
+<body>
+<main>
+  <h1>Hands that hold things</h1>
+  <p>A hand sits on each controller (open, a fist on squeeze, pointing with the trigger finger up). On the table: a bean bag
+  (palm), a horseshoe (fingers), a dart (pinch), a putter and a bottle (fist), a pool cue (two hands). Squeeze or pinch near one to
+  pick it up; let go to throw it, with a sound from where it lands. The figure across from you is another player: it copies you, holding what you hold.</p>
+  <p><button id="go" disabled>Checking for VR…</button></p>
+  <p>No headset? <a href="?peek=1">Peek mode</a> shows the scene from a still head with scripted other players and the results podium.</p>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { RoomKit, Presence, TextTag, poseMsg, tone } from '../src/index.js';
+
+const qs = new URLSearchParams(location.search), peek = qs.has('peek');
+const nums = (k, d) => (qs.get(k) ?? d).split(',').map(Number);
+const kit = new RoomKit({ models: '/examples/xrprofiles' });
+
+// Things on the table, each built with its origin where the hand holds it and its handle along Y (docs/hands.md).
+const std = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.55, ...o });
+const make = {
+  bag: () => { const m = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.11, 0.11), std(0xd94f3a)); m.name = 'bag'; return m; },
+  horseshoe: () => { const m = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.009, 10, 28, Math.PI * 1.6).rotateZ(Math.PI * 0.7).rotateY(Math.PI / 2), std(0x8a93a3, { metalness: 0.7 })); m.name = 'horseshoe'; return m; },
+  dart: () => { const g = new THREE.Group(); const b = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.006, 0.09, 8).rotateX(Math.PI / 2), std(0xcccccc, { metalness: 0.8 })); const t = new THREE.Mesh(new THREE.ConeGeometry(0.003, 0.03, 8).rotateX(-Math.PI / 2), std(0xcccccc, { metalness: 0.8 })); t.position.z = -0.06; const f = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.002, 0.03), std(0xe8505b)); f.position.z = 0.05; g.add(b, t, f); g.name = 'dart'; return g; },
+  putter: () => { const g = new THREE.Group(); const s = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.9, 10), std(0x6b7a8f)); s.position.y = -0.3; const h = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.2), std(0xdadada, { metalness: 0.8 })); h.position.y = -0.75; g.add(s, h); g.name = 'putter'; return g; },
+  bottle: () => { const g = new THREE.Group(); const b = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.16, 16), std(0x2fa05a)); b.position.y = -0.1; const n = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.035, 0.07, 16), std(0x2fa05a)); n.position.y = 0.015; g.add(b, n); g.name = 'bottle'; return g; },
+  cue: () => { const g = new THREE.Group(); const s = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.014, 1.4, 10).rotateX(Math.PI / 2), std(0xc89a5b)); s.position.z = 0.45; g.add(s); g.name = 'cue'; return g; },
+};
+const ITEMS = [['bag', 'palm', -0.7], ['horseshoe', 'fingers', -0.4], ['dart', 'pinch', -0.1], ['putter', 'fist', 0.2], ['bottle', 'fist', 0.5], ['cue', 'two', 0.8]];
+const items = [];
+
+let presence;
+
+// A "thud" to play from where things land: a decaying noise burst.
+let thud = null;
+function thudBuffer() {
+  if (thud) return thud;
+  const ctx = kit.spatial.context, n = Math.floor(ctx.sampleRate * 0.25), b = ctx.createBuffer(1, n, ctx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3) * Math.sin(i / 40);
+  return thud = b;
+}
+
+async function enter() {
+  await kit.start(peek ? { peek: { head: nums('head', '0,1.6,0.8'), look: nums('look', '0,-16'), eye: nums('eye', '0,0') } } : { frameRate: 90 });
+  kit.placeQuick(null);
+  kit.grabMode = true;
+  const court = kit.court;
+  presence = new Presence(court, { kit, held: Object.fromEntries(ITEMS.map(([id, grip]) => [id, { make: make[id], grip }])) });
+  const table = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.05, 0.6), std(0x6b4a2f)); table.position.set(0, 0.8, -0.5); court.add(table);
+  ITEMS.forEach(([id, grip, x]) => {
+    const o = make[id](); o.position.set(x, 0.86 + (id === 'putter' || id === 'cue' ? 0.0 : 0.04), -0.5); if (id === 'putter') { o.rotation.z = Math.PI / 2; o.position.y = 0.85; }
+    if (id === 'cue') { o.rotation.set(0, Math.PI / 2, 0); o.position.set(0, 0.9, -0.76); }
+    court.add(o); items.push({ id, grip, o, home: o.position.clone(), homeQ: o.quaternion.clone(), v: new THREE.Vector3(), w: new THREE.Vector3(), free: false });
+  });
+  const title = new TextTag({ height: 0.1 }); title.position.set(0, 2.2, -1.2); court.add(title);
+  const flip = (p) => p && [-p[0], p[1], -p[2] - 2.4];
+  const flipQ = (q) => new THREE.Quaternion(0, 1, 0, 0).multiply(new THREE.Quaternion(...q)).toArray();
+  let t = 0;
+  window.demo = { items, presence, kit };
+
+  kit.onFrame((dt) => {
+    t += dt;
+    // Pick up and let go.
+    for (const i of [0, 1]) {
+      const hd = kit.hands[i];
+      if (!hd.ok) continue;
+      const holding = kit.holding(i);
+      if (kit.grabbing(i) && !holding) {
+        const it = items.map(x => ({ x, d: x.o.getWorldPosition(new THREE.Vector3()).distanceTo(court.localToWorld(hd.pos.clone())) })).filter(a => a.d < 0.22 && !kit.hands.some(h => h.holding?.obj === a.x.o)).sort((a, b) => a.d - b.d)[0];
+        if (it) { it.x.free = false; kit.hold(i, it.x.o, it.x.grip, { id: it.x.id, off: 1 - i }); kit.pulse(i, 0.3, 30); }
+      } else if (!kit.grabbing(i) && holding) {
+        const r = kit.release(i), it = items.find(x => x.o === r.obj);
+        it.free = true; it.v.copy(r.vel); it.w.copy(r.angVel); kit.pulse(i, 0.4, 30);
+      }
+    }
+    // Thrown things fall and land with a sound from where they land.
+    for (const it of items) {
+      if (!it.free) continue;
+      it.v.y -= 9.8 * dt; it.o.position.addScaledVector(it.v, dt);
+      it.o.rotateOnAxis(it.w.clone().normalize(), it.w.length() * dt * 0.5);
+      if (it.o.position.y < 0.06) {
+        it.o.position.y = 0.06; const hit = Math.abs(it.v.y);
+        if (hit > 0.6) kit.spatial.play(thudBuffer(), it.o.position, { vol: Math.min(1, hit / 4), rate: 0.8 + Math.random() * 0.4 });
+        it.v.y *= -0.35; it.v.x *= 0.7; it.v.z *= 0.7; it.w.multiplyScalar(0.6);
+        if (it.v.lengthSq() < 0.05) { it.free = false; it.v.set(0, 0, 0); }
+      }
+    }
+    // The other player across from you: your pose, turned round, with what you hold.
+    let msg = poseMsg(kit);
+    if (peek) {   // scripted: holding a bag out in the right hand, a putter in the left
+      const s = Math.sin(t * 1.5) * 0.04;
+      msg = { h: [0, 1.6, 0.6, ...new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.1, 0.2, 0, 'YXZ')).toArray()], l: [-0.3, 1.0, 0.3], r: [0.28, 1.15 + s, 0.2],
+        lq: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.2, 0.2)).toArray(), rq: new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 1.5)).toArray(),
+        hs: { l: '999999'.slice(0, 4) + '90', r: '333335' + '' }, holding: { l: 'putter', r: 'bag' } };
+      msg.hs = { l: '999990', r: '333340' };
+    }
+    const out = { ...msg, h: [...flip(msg.h.slice(0, 3)), ...flipQ(msg.h.slice(3))], l: flip(msg.l), r: flip(msg.r) };
+    if (msg.lq) out.lq = flipQ(msg.lq);
+    if (msg.rq) out.rq = flipQ(msg.rq);
+    presence.set('echo', out, { name: 'Echo', colour: 0xf08c3c, hex: '#f08c3c' });
+    presence.frame(dt);
+    title.set(`Squeeze or pinch to pick up · ${kit.hands.map((h, i) => kit.holding(i)?.id ?? '-').join(' / ')}`);
+  });
+  if (qs.has('podium')) demo.podium = () => kit.podium.show({ headline: 'Cornhole', sub: 'Doug takes the game', places: [
+    { name: 'Doug', score: '21', colour: 0x4dabf7 }, { name: 'Gus', score: '14', colour: 0xff6b6b }, { name: 'Nana', score: '9', colour: 0x69db7c }, { name: 'Computer', score: '3', colour: 0xffd43b }] }, { distance: qs.has('far') ? 4 : 3 });
+  if (qs.has('podium')) setTimeout(() => demo.podium(), 300);
+}
+
+const go = document.getElementById('go');
+if (peek) enter();
+else RoomKit.supported().then(kind => {
+  go.disabled = !kind;
+  go.textContent = kind ? 'Enter VR' : 'This browser has no WebXR';
+  go.onclick = () => enter().catch(e => alert(e.message));
+});
+</script>
+</body>
+</html>

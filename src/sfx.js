@@ -1,14 +1,14 @@
 // Synth sound effects: one AudioContext shared by everything (a page that makes one per game piles them up),
 // behind one master gain so a single volume setting covers them all.
 let actx = null, master = null;
-let level = 1;
+let level = 1, muted = false;
 try { level = Number(localStorage.getItem('roomxr:sfx') ?? 1); } catch {}
 
 function ctx() {
   if (!actx) {
     actx = new (window.AudioContext || window.webkitAudioContext)();
     master = actx.createGain();
-    master.gain.value = level;
+    master.gain.value = muted ? 0 : level;
     master.connect(actx.destination);
   }
   if (actx.state === 'suspended') actx.resume().catch(() => {});
@@ -19,9 +19,14 @@ function ctx() {
 export function setSfxVolume(v) {
   level = Math.max(0, Math.min(1, Number(v) || 0));
   try { localStorage.setItem('roomxr:sfx', String(level)); } catch {}
-  if (master) master.gain.value = level;
+  if (master) master.gain.value = muted ? 0 : level;
 }
 export const sfxVolume = () => level;
+/** Silence (or restore) every roomxr sound, positional ones too, without touching the remembered volume. */
+export function setSfxMuted(on) { muted = !!on; if (master) master.gain.value = muted ? 0 : level; }
+export const sfxMuted = () => muted;
+/** The shared audio context and the master gain every roomxr sound goes through (made on first use; call from a user gesture). */
+export function sfxOutput() { const context = ctx(); return { context, out: master }; }
 
 /** A swept tone: freq Hz sliding to freq*to over dur seconds, starting delay seconds from now. */
 export function tone(freq, dur, type = 'sine', vol = 0.15, to = 0.7, delay = 0) {

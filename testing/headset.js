@@ -101,7 +101,7 @@ export async function launch(o = {}) {
   const port = o.port ?? 9333;
   const prof = fs.mkdtempSync(path.join(os.tmpdir(), 'roomxr-chrome-'));
   const proc = spawn(o.chrome ?? findChrome(), [...(o.headless === false ? [] : ['--headless=new']), `--remote-debugging-port=${port}`, `--user-data-dir=${prof}`,
-    '--hide-scrollbars', '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore', detached: !WIN });
+    '--hide-scrollbars', '--no-first-run', '--autoplay-policy=no-user-gesture-required', '--mute-audio', '--enable-unsafe-swiftshader', 'about:blank'], { stdio: 'ignore', detached: !WIN });
   let up = false;
   for (let i = 0; i < 60 && !up; i++) { await sleep(250); try { await fetch(`http://localhost:${port}/json/version`); up = true; } catch { /* starting */ } }
   if (!up) throw new Error('Chrome did not start (set $CHROME to its path)');

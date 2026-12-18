@@ -13,6 +13,10 @@ It came out of a party-game server where 3+ Quests play together in a living roo
 | Module | What it does |
 |---|---|
 | `RoomKit` | One immersive session: **passthrough** when the headset has it, else a plain VR room. Includes:<ul><li>**The court**, a `THREE.Group` every headset agrees on: each player touches the same two tape marks on the real floor, so co-located players line up. **Quick setup** places it in front of you instead (solo or remote play).</li><li>**Room fit**: a game says how much floor it needs, and the court scales down to the wearer's Guardian boundary.</li><li>Palm positions and velocities in court coordinates, a throw velocity that forgives late releases, pinch, fist or grip grabbing (`kit.grabbing(i)`) and haptics (`kit.pulse(i)`, which flashes a bare hand instead, so hand-tracking players get the feedback too).</li><li>A floating **panel** from any canvas, drawn as a **WebXR quad layer** when available, so its text is sharp. It falls back to a textured plane.</li><li>Stick walking and snap turns, plus a performance meter (draw calls, triangles, live textures).</li></ul> |
+| Hands (`kit.hold`, `HandRig`) | **A hand on every controller**: the generic hand mesh, posed from the gamepad (open, fist on squeeze, pointing with the trigger finger up, thumb up). **`kit.hold(i, obj, 'palm' \| 'fingers' \| 'pinch' \| 'fist' \| 'two')`** puts an object in a hand: it turns with the wrist, the hand takes the grip's shape, and `kit.release(i)` gives it back with the same throw velocity as before (plus spin). Works with bare hands too. See [docs/hands.md](docs/hands.md). |
+| `kit.podium` | A results podium in the room: gold, silver and bronze blocks, a figure and a name and score on each, confetti, a headline sign, facing the wearer. [docs/podium.md](docs/podium.md) |
+| `Presence`, `Swing` | Other players: head, arms, **hands posed as theirs are, and what they hold**, from the pose messages; a computer player's wind-up and swing. [docs/presence.md](docs/presence.md) |
+| `kit.spatial` | **Positional sound**: play a sample from a place, loop one on an object, or hand a panner to the sample player you already have. [docs/sound.md](docs/sound.md) |
 | `Actions` | Name actions, not buttons. Each one binds controller buttons **and** a hand gesture (pinch, fist, point, slam, flick, palmUp), so every game also plays hands-only. |
 | `WristButton` | A watch-style button on the back of the wrist. Look at it and poke it. It is the hands-only menu button. |
 | `RigDriver` | Drives a rigged avatar from the streamed pose (head + two palms): body under the head, turning when the head turns far enough, crouching, head look, and **two-bone arm IK**. Works with Unreal/Synty, Mixamo and VRM bone names, or a map you pass. |
@@ -61,7 +65,14 @@ socket.on('pose', (msg) => rig.update(msg, 0.05));
 
 Or with npm: `npm install roomxr three`, then `import { RoomKit } from 'roomxr'`.
 
-The demo in [`examples/index.html`](https://github.com/dougreichard/roomxr/blob/main/examples/index.html) has a figure that copies how you move, balls to grab and throw, a canvas panel and the wrist button. Open it with `?peek=1` to see it without a headset. Serve the repo folder (for example `npx serve .`) and open `/examples/`.
+```js
+kit.hold(1, bag, 'palm', { id: 'bag' });                 // a bean bag in the right hand: cupped, turns with the wrist
+const r = kit.release(1);  bag.userData.v.copy(r.vel);   // let go: the throw velocity is what it always was, plus r.angVel
+kit.podium.show({ headline: 'Cornhole', places: [{ name: 'Doug', score: '21', colour: 0x4dabf7 }, { name: 'Gus', score: '14' }] });
+kit.spatial.play(thudBuffer, bag.position);              // a sound from where the bag landed
+```
+
+The demo in [`examples/index.html`](https://github.com/dougreichard/roomxr/blob/main/examples/index.html) has a figure that copies how you move, balls to grab and throw, a canvas panel and the wrist button. Open it with `?peek=1` to see it without a headset. Serve the repo folder (`node examples/serve.js 8080`, or `npx serve .`) and open `/examples/`. [`examples/hold.html`](https://github.com/dougreichard/roomxr/blob/main/examples/hold.html) is a table of things to pick up with each grip (and a figure across from you that holds what you hold; `?peek=1&podium=1` shows the podium), and [`examples/hands.html`](https://github.com/dougreichard/roomxr/blob/main/examples/hands.html) is a gallery of the hand's shapes and grips.
 
 ## The court and co-location
 
@@ -69,7 +80,7 @@ Every headset has its own idea of where the floor origin is. To share one room, 
 
 **Remembered settings.** Seated lift, comfort, room fit, real tables and the tapes are kept in localStorage under `storageKey` (default `'roomxr'`). Override `kit.key(name)` to use keys your app already has.
 
-**Controllers and hands.** `new RoomKit({ models: true })` shows the headset's own controller models and a hand that bends with your fingers, in place of the palm spheres (which stay as hit zones; `kit.palms`). Serve the `dist/profiles` folder of [`@webxr-input-profiles/assets`](https://www.npmjs.com/package/@webxr-input-profiles/assets) (MIT) at `/xrprofiles`, or pass the path as `models`. Hand models are tinted toward `kit.setPalmColor(hex)`. `kit.showModels = false` hides them, for a game that draws its own hands.
+**Controllers and hands.** `new RoomKit({ models: true })` shows a hand that bends with your fingers for tracked hands, and a hand on each controller (posed from the gamepad: [docs/hands.md](docs/hands.md)), in place of the palm spheres (which stay as hit zones; `kit.palms`). Serve the `dist/profiles` folder of [`@webxr-input-profiles/assets`](https://www.npmjs.com/package/@webxr-input-profiles/assets) (MIT) at `/xrprofiles`, or pass the path as `models`; only its `generic-hand` folder is needed (a copy is in `examples/xrprofiles`). Hand models are tinted toward `kit.setPalmColor(hex)`. `kit.showModels = false` hides them, for a game that draws its own hands. `kit.handsForControllers = false` shows the controllers' own models instead (those need the whole profiles folder).
 
 **Games ending.** Call `kit.resetGame()` when a game ends: it puts back what the game changed on the kit (grab mode, walking, the palm colour, fog and sky, a court the game placed itself, room fit, table). A game can change anything else for its own time with `kit.scoped(obj, key, value)`, or darken the plain VR room with `kit.dimWorld(0.2, 0x05060f)`, and `resetGame()` undoes those too. `HeadVeil` gives blinks, hit flashes and fades.
 
@@ -127,7 +138,7 @@ The emulator checks logic, input and rendering, not comfort or frame timing: tes
 
 ## Status
 
-roomxr 0.1 is extracted from a 25-game shared-headset party server. That code passes in Meta's IWER emulator, but on-headset testing is only starting. The avatar driver and actions are new in this package. The avatar driver and merging have unit tests, and the demo passes scripted emulator checks: grab, throw, panel and walking; remembered tapes and tables in a furnished room; the curved panel. Expect rough edges on real hardware. Planned next:
+roomxr 0.2 adds hands on controllers, holding, the podium, presence and positional sound (tested in the emulator; not yet on a real Quest). roomxr 0.1 was extracted from a 25-game shared-headset party server. That code passes in Meta's IWER emulator, but on-headset testing is only starting. The avatar driver and actions are new in this package. The avatar driver and merging have unit tests, and the demo passes scripted emulator checks: grab, throw, panel and walking; remembered tapes and tables in a furnished room; the curved panel. Expect rough edges on real hardware. Planned next:
 
 - testing anchors, tables and the cylinder layer on a real Quest (the emulator has anchors and planes, but no layers)
 
