@@ -4,7 +4,7 @@ export { Actions, gestures, palmNormal } from './actions.js';
 export { WristButton } from './wrist.js';
 export { RigDriver, findBones, elbowPoint, SKELETONS } from './avatar.js';
 export { mannequin } from './mannequin.js';
-export { tag, tagScale, setTagFont, TextTag } from './label.js';
+export { tag, tagScale, setTagFont, TextTag, tagMinSize, tagMin, growToMin } from './label.js';
 export { tone, toneWith, noise, setSfxVolume, sfxVolume, setSfxMuted, sfxMuted, sfxOutput } from './sfx.js';
 export { r3, poseMsg, posePump } from './pose.js';
 export { mergeStatic } from './merge.js';

@@ -59,6 +59,9 @@ export class RoomKit {
    * @param {boolean} [o.handsForControllers] draw a hand where each controller is (open at rest, a fist on squeeze,
    *   pointing with the trigger finger up) instead of the controller model; false keeps the controller models
    *   (default true; needs `models`, which serves the hand mesh)
+   * @param {string} [o.idleHand] a controller hand's shape with nothing pressed or touched: 'relaxed' (default) or 'open'
+   * @param {number} [o.panelDockDist] how far off a docked panel floats (metres, default 1; see panelDock)
+   * @param {number} [o.panelDockDrop] how far below eye height a docked panel sits (metres, default 0.22)
    */
   constructor(o = {}) {
     this.o = { layers: true, storageKey: 'roomxr', comfort: true, anchors: true, planes: false, ...o };
@@ -66,6 +69,10 @@ export class RoomKit {
     this.listeners = new Set();
     this.hands = [0, 1].map(() => ({ pos: new THREE.Vector3(), prev: new THREE.Vector3(), vel: new THREE.Vector3(), ok: false, src: null, first: true, hist: [] }));
     this.panelOpen = true;
+    // panelDock (radians, + to the left; 0 straight ahead): the panel floats off to that side, a little further and lower, so a
+    // results podium or a game's own board can have the middle of the view. panelScale (default 1) shrinks or grows the card.
+    // Both can change any frame; the panel eases to them. o.panelDockDist (default 1 m) and o.panelDockDrop (0.22 m) tune the dock.
+    this.panelDock = 0; this.panelScale = 1;
     this.fit = null;
     globalThis.__roomkit = this;   // for roomxr/testing's emulated headset and drivers
     this.fitMode = o.fitMode ?? this.load('fit') ?? 'auto';
@@ -427,6 +434,7 @@ export class RoomKit {
     if (on !== this.quadOn) { this.quadOn = on; this.session.updateRenderState({ layers: on ? [this.quad, this.quadBase] : [this.quadBase] }); }
     if (!on) return;
     const q = this.panel.quaternion;
+    if (!this.curveR) { const c = this.o.panelCanvas, s = this.panel.scale.x; this.quad.width = PANEL_H * c.width / c.height / 2 * s; this.quad.height = PANEL_H / 2 * s; }   // follows panelScale
     const p = this.curveR ? new THREE.Vector3(0, 0, this.curveR).applyQuaternion(q).add(this.panel.position) : this.panel.position;   // a cylinder layer is placed by its axis
     this.quad.transform = new XRRigidTransform({ x: p.x, y: p.y, z: p.z }, { x: q.x, y: q.y, z: q.z, w: q.w });
     if (!this.quadDirty && !this.quad.needsRedraw) return;
@@ -441,15 +449,18 @@ export class RoomKit {
   }
 
   togglePanel(open = !this.panelOpen) { this.panelOpen = open; this.placePanel(true); }
-  /** The panel follows your gaze lazily: 0.75 m ahead, a little below eye height. */
+  /** The panel follows your gaze lazily: 0.75 m ahead, a little below eye height (or docked to one side: panelDock). */
   placePanel(snap, dt = 0) {
     if (!this.panel) return;
+    const sc = this.panelScale ?? 1, cur = this.panel.scale.x;
+    this.panel.scale.setScalar(snap || Math.abs(cur - sc) < 0.003 ? sc : cur + (sc - cur) * Math.min(1, (dt || 0.016) * 5));
     this.panel.visible = this.panelOpen;
     if (!this.panelOpen) return;
-    const { head, fwd } = this.headFlat();
-    const want = head.clone().addScaledVector(fwd, PANEL_DIST); want.y = head.y - 0.15;
+    const { head, fwd } = this.headFlat(), dock = this.panelDock || 0;
+    const dir = dock ? fwd.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), dock) : fwd;
+    const want = head.clone().addScaledVector(dir, dock ? this.o.panelDockDist ?? 1 : PANEL_DIST); want.y = head.y - (dock ? this.o.panelDockDrop ?? 0.22 : 0.15);
     if (snap || this.panel.position.distanceTo(want) > 0.6) this.panel.position.copy(want);
-    else this.panel.position.lerp(want, Math.min(1, dt * 1.5));
+    else this.panel.position.lerp(want, Math.min(1, dt * (dock ? 2.5 : 1.5)));
     this.panel.lookAt(head.x, this.panel.position.y, head.z);
   }
   hitPanel(i) {

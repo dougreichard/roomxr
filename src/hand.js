@@ -33,6 +33,7 @@ const SPLAY = [0.07, 0.0, -0.06, -0.13];
  */
 export const HAND_SHAPES = {
   open: { c: [0.1, 0.1, 0.12, 0.14], tw: 0.1, tp: 0 },
+  relaxed: { c: [0.28, 0.34, 0.4, 0.46], tw: 0.3, tp: 0 },    // at rest on a controller: fingers softly bent, nothing held
   flat: { c: [0, 0, 0, 0], tw: 0, tp: 0 },
   fist: { c: [1, 1, 1, 1], tw: 1, tp: 0 },
   point: { c: [0, 1, 1, 1], tw: 1, tp: 0 },
@@ -69,14 +70,16 @@ const mix = (a, b, k) => ({ c: a.c.map((v, i) => v + (b.c[i] - v) * k), tw: a.tw
  * follows the trigger and lifts to point when the trigger isn't touched (where the gamepad reports touch);
  * the thumb rests on the buttons when one is touched and sticks up when none is.
  * @param {Gamepad} gp the input source's gamepad (xr-standard mapping)
+ * @param {object} [o]
+ * @param {string} [o.idle] the shape with nothing pressed or touched: 'relaxed' (default) or 'open' (a flat open hand, as before 0.2.1)
  */
-export function controllerShape(gp) {
+export function controllerShape(gp, o = {}) {
   const b = gp?.buttons ?? [];
   const tr = b[0]?.value ?? (b[0]?.pressed ? 1 : 0), sq = b[1]?.value ?? (b[1]?.pressed ? 1 : 0);
   const touchKnown = b[0] && typeof b[0].touched === 'boolean';
   const trTouch = !!b[0]?.touched || tr > 0.02;
   const thumbOn = [3, 4, 5, 6].some(i => b[i] && (b[i].touched || b[i].pressed));
-  const open = HAND_SHAPES.open;
+  const open = HAND_SHAPES[o.idle ?? 'relaxed'] ?? HAND_SHAPES.relaxed;
   const rest = (i) => open.c[i];
   let idx;
   if (!touchKnown) idx = Math.max(tr, sq * 0.9, rest(0));
@@ -231,7 +234,8 @@ export class HandRig {
   }
   /** Skin colour. */
   tint(color) { for (const m of this.skin) m.material.color.set(color); }
-  dispose() { for (const m of this.skin) { m.material.dispose(); m.geometry?.dispose(); } this.group.removeFromParent(); }
+  /** Free the hand's GPU memory: its skin materials, geometry and the skeleton's bone texture. */
+  dispose() { for (const m of this.skin) { m.material.dispose(); m.geometry?.dispose(); m.skeleton?.dispose(); } this.group.removeFromParent(); }
 }
 
 export { mix as mixShapes, clamp01 };

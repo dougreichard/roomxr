@@ -124,7 +124,7 @@ class Figure {
   /** What hand i holds now (an id from Presence's `held` table, or null). */
   holdIn(i, hand, id, grip) {
     if (this.heldId[i] !== id) {
-      if (this.held[i]) { this.held[i].removeFromParent(); this.owner.o.held?.[this.heldId[i]]?.dispose?.(this.held[i]); this.held[i] = null; }
+      this.dropHeld(i);
       this.heldId[i] = id;
       const spec = id && this.owner.o.held?.[id];
       if (spec) {
@@ -135,10 +135,19 @@ class Figure {
       }
     }
   }
+  /** Let go of what hand i holds, and free it with the held table's dispose(obj) (make() may share cached parts, so only it knows what to free). */
+  dropHeld(i) {
+    const obj = this.held[i];
+    if (!obj) return;
+    obj.removeFromParent();
+    this.owner.o.held?.[this.heldId[i]]?.dispose?.(obj);
+    this.held[i] = null;
+  }
   dispose() {
+    this.dropHeld(0); this.dropHeld(1);
     this.g.removeFromParent(); this.tag.dispose();
     for (const h of this.hands) h?.rig?.dispose();
-    this.model.traverse(o => { o.geometry?.dispose?.(); if (o.material && !Array.isArray(o.material)) o.material.dispose?.(); });
+    this.model.traverse(o => { o.geometry?.dispose?.(); o.skeleton?.dispose?.(); for (const m of [].concat(o.material ?? [])) m.dispose?.(); });
   }
 }
 

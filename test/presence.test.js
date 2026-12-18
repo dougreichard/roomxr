@@ -77,3 +77,15 @@ test('computer(): holds the thing until the swing lets go, and says so in the me
   people.frame(0.05);
   assert.ok(people.has('cpu'));
 });
+
+test('a figure that goes frees what it was holding (the held table\'s dispose)', () => {
+  const freed = [];
+  const court = new THREE.Group(), people = new Presence(court, { handPath: null, held: { bag: { make: bag, grip: 'palm', dispose: (o) => freed.push(o) } } });
+  people.set('a', msg({ holding: { r: 'bag' } }));
+  people.frame(0.05);
+  const obj = people.figs.get('a').held[1];
+  assert.ok(obj);
+  people.remove('a');
+  assert.deepEqual(freed, [obj]);
+  assert.equal(obj.parent, null);
+});

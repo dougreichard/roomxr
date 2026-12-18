@@ -56,11 +56,12 @@ test('step eases toward a shape and stops', async () => {
   assert.deepEqual(rig.state, { ...HAND_SHAPES.fist, c: [...HAND_SHAPES.fist.c] });
 });
 
-test('controller shape: squeeze closes, trigger untouched points, buttons rest the thumb', () => {
+test('controller shape: relaxed at rest, squeeze closes, trigger untouched points, buttons rest the thumb', () => {
   const b = (o = {}) => ({ value: 0, pressed: false, touched: false, ...o });
   const gp = (btn) => ({ buttons: [b(), b(), b(), b(), b(), b(), ...[]].map((x, i) => btn[i] ? { ...x, ...btn[i] } : x) });
   const idle = controllerShape(gp({}));
-  assert.ok(idle.c.every(v => v < 0.2), 'open at rest');
+  assert.ok(idle.c.every(v => v > 0.2 && v < 0.6), 'softly bent at rest (relaxed), not pointing');
+  assert.ok(controllerShape(gp({}), { idle: 'open' }).c.every(v => v < 0.2), 'idle: open keeps the flat open hand');
   const squeeze = controllerShape(gp({ 1: { value: 1, pressed: true } }));
   assert.ok(squeeze.c[1] > 0.95 && squeeze.c[0] < 0.2, 'grip closes three fingers and the index points (trigger untouched)');
   assert.ok(squeeze.tw < 0.1, 'thumb up with no button touched');

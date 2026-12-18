@@ -21,7 +21,7 @@ It came out of a party-game server where 3+ Quests play together in a living roo
 | `WristButton` | A watch-style button on the back of the wrist. Look at it and poke it. It is the hands-only menu button. |
 | `RigDriver` | Drives a rigged avatar from the streamed pose (head + two palms): body under the head, turning when the head turns far enough, crouching, head look, and **two-bone arm IK**. Works with Unreal/Synty, Mixamo and VRM bone names, or a map you pass. |
 | `mannequin()` | A jointed figure built in code, with no model file or licence to worry about. Use it as a default avatar, or a stand-in until a real model loads. |
-| `TextTag`, `tag` | Text sprites for name tags, scores and HUDs. `TextTag.set(text)` only redraws when the text changes and reuses its texture, so it doesn't leak. |
+| `TextTag`, `tag` | Text sprites for name tags, scores and HUDs. `TextTag.set(text)` only redraws when the text changes and reuses its texture, so it doesn't leak. `tagMinSize(rad)` keeps tags readable from afar in a headset. |
 | `posePump`, `poseMsg` | Stream `{ h, l, r }` (head pose, left and right palm) 20× a second, rounded to the millimetre. Palms go by handedness. |
 | `mergeStatic` | Merges static scenery that shares a material into one mesh per material, so hundreds of small pieces become a handful of draw calls. |
 | `tone`, `noise` | Synth sound effects on one shared AudioContext with one volume. |
@@ -87,6 +87,8 @@ Every headset has its own idea of where the floor origin is. To share one room, 
 **Remembered tapes.** After marking, the kit anchors the court with a persistent anchor (`anchors: true`, the default). Next session on the same headset it comes back on the tapes with no marking, and `kit.alignNote` says so. `kit.useQuickSetup()` sets the tapes aside and `kit.backToTapes()` puts the court on them again without marking (`kit.hasTapes` says whether there are any); marking again replaces them, and `kit.forgetTapes()` deletes them. A game that moves the court itself while it runs (a cockpit seated around the player's head, zero-G drifting) asks for that with `kit.placeFor({ own })` (see below), and the tapes stop pulling the court back.
 
 **Real tables.** Start with `new RoomKit({ planes: true })` and call `kit.setTableTop(0.75)` from a table game (0.75 m being the height the game draws its tabletop at). In passthrough with quick setup, the court moves onto the nearest detected table, preferring one near that height, and up or down so the game's top meets the real one. `kit.table` says which table, or null. The room scan can settle a few seconds in and move every plane; the kit finds the table again when that happens. With no boundary (stationary mode, `kit.stationary`) only a table within 1 m of the player's head counts, since they won't walk to it. `kit.setRealTable(false)` keeps the game's own table (remembered); `kit.realTable` reads it, for a settings switch. Quest asks the player to allow spatial data the first time, so only ask for planes in games that use a table.
+
+**Docked panel.** `kit.panelDock = 0.6` floats the panel 0.6 rad to the left (negative: right), 1 m off and a little lower, while your game needs the middle of the view (a results podium, a board); `kit.panelDock = 0` brings it back. `kit.panelScale` shrinks or grows it.
 
 **Curved panel.** `panelCurve: true` bends the panel round your head, so its edges are as near as its middle. It's a WebXR cylinder layer where the headset has them, and a textured arc elsewhere; rays hit the arc either way.
 

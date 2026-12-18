@@ -106,7 +106,7 @@ export class HandSystem {
       if (this.rigs[i]) this.rigs[i].group.visible = !!rig && !!src && !src.hand;
       if (rig) {
         const h = this.holds[i];
-        rig.set(h ? h.shape : controllerShape(src.gamepad));
+        rig.set(h ? h.shape : controllerShape(src.gamepad, { idle: this.kit.o?.idleHand }));
         rig.rate = h ? 14 : 20;
         rig.step(dt);
         this.shapes[i] = rig.state;
