@@ -62,6 +62,8 @@ export class RoomKit {
    * @param {string} [o.idleHand] a controller hand's shape with nothing pressed or touched: 'relaxed' (default) or 'open'
    * @param {number} [o.panelDockDist] how far off a docked panel floats (metres, default 1; see panelDock)
    * @param {number} [o.panelDockDrop] how far below eye height a docked panel sits (metres, default 0.22)
+   * @param {boolean} [o.hideTagsBehindPanel] hide name tags (sprites drawn over everything) while the panel, or a HeadTag / HudCard, is between
+   *   them and the eye (default true; see hideTagsBehindPanel())
    */
   constructor(o = {}) {
     this.o = { layers: true, storageKey: 'roomxr', comfort: true, anchors: true, planes: false, ...o };
@@ -256,12 +258,14 @@ export class RoomKit {
       // The boundary can arrive a few frames late.
       if (frame && this.boundedSpace && !this.bounds && (this.boundsTries = (this.boundsTries ?? 0) + 1) < 300) { try { this.readBounds(frame); } catch { this.boundedSpace = null; } }
       this.track(dt);
+      this.pokeWorldButtons();
       this.menuButtons();
       this.locomote(dt);
       this.hover();
       this.placePanel(false, dt);
       if (frame && this.quad) { try { this.drawQuad(frame); } catch (e) { console.warn('roomxr: quad layer off', e); this.dropQuad(); } }
       for (const fn of this.listeners) { try { fn(dt, frame); } catch (e) { console.error(e); } }
+      if (this.o.hideTagsBehindPanel !== false) this.hideTagsBehindPanel();
       renderer.render(scene, this.camera);
       this.measure(dt);
     });
@@ -501,6 +505,8 @@ export class RoomKit {
   onSelect(i) {
     const hit = this.hitPanel(i);
     if (hit?.uv) { this.o.onPanelClick?.(hit.uv.x, hit.uv.y); return; }
+    const b = this.hitWorldButton(i);
+    if (b) { b.userData.press?.(i); this.pulse?.(i, 0.5, 60); return; }
     if (this.align.mode === 'marks' && this.align.step > 0) {
       const p = this.pointer(i);
       if (!p) return;
@@ -517,6 +523,103 @@ export class RoomKit {
       this.onAlignChange?.();
     }
   }
+  // ---------- pressable things in the room ----------
+  /**
+   * Make a mesh in the scene a button: a ray select (pinch or trigger) aimed at it presses it, and so does a tracked fingertip that goes through
+   * its face from the front. The panel comes first: a ray that hits the panel is the panel's.
+   * @param {THREE.Mesh} mesh facing +Z in its own space, so its local XY plane is the face; a button isn't scaled
+   * @param {object} [o] these are put on mesh.userData, or set mesh.userData yourself
+   * @param {(hand:number) => void} [o.press] called with the hand's index (0 or 1) when it is pressed
+   * @param {[number, number]} [o.size] the face's [width, height] in metres, for the poke (default [0.3, 0.12])
+   * @returns {() => void} stop it being a button (the mesh stays in the scene)
+   */
+  addWorldButton(mesh, o = {}) {
+    if (o.press) mesh.userData.press = o.press;
+    if (o.size) mesh.userData.size = o.size;
+    (this.worldButtons ??= new Set()).add(mesh);
+    return () => this.worldButtons.delete(mesh);
+  }
+  /** The world button controller i's ray points at, or null (visible ones in the scene only). */
+  hitWorldButton(i) {
+    if (!this.worldButtons?.size) return null;
+    const c = this.rays?.[i]; if (!c) return null;
+    const m = new THREE.Matrix4().extractRotation(c.matrixWorld);
+    this.raycaster.ray.origin.setFromMatrixPosition(c.matrixWorld);
+    this.raycaster.ray.direction.set(0, 0, -1).applyMatrix4(m);
+    const live = [...this.worldButtons].filter(b => b.visible && b.parent);
+    return this.raycaster.intersectObjects(live, false)[0]?.object ?? null;
+  }
+  /** A fingertip (tracked hands) that goes through a world button's face from the front presses it, once. Runs every frame by itself. */
+  pokeWorldButtons() {
+    if (!this.worldButtons?.size) return;
+    const p = (this._pk ??= new THREE.Vector3());
+    for (let i = 0; i < 2; i++) {
+      const tip = this.hands?.[i]?.src?.hand && this.handObjs?.[i]?.joints?.['index-finger-tip'];
+      const seen = (this._poked ??= [new Map(), new Map()])[i];
+      if (!tip || tip.visible === false) { seen.clear(); continue; }
+      tip.getWorldPosition(p);
+      for (const b of this.worldButtons) {
+        if (!b.visible || !b.parent) continue;
+        const [bw, bh] = b.userData.size ?? [0.3, 0.12], l = b.worldToLocal(p.clone());   // (local metres: a button isn't scaled)
+        const inside = Math.abs(l.x) < bw / 2 && Math.abs(l.y) < bh / 2;
+        const was = seen.get(b) ?? 'out';
+        if (inside && l.z > 0.02) seen.set(b, 'near');
+        else if (inside && l.z <= 0.02 && l.z > -0.05 && was === 'near') { seen.set(b, 'in'); b.userData.press?.(i); this.pulse?.(i, 0.5, 60); }
+        else if (!inside || l.z > 0.05) seen.set(b, 'out');
+      }
+    }
+  }
+
+  // ---------- name tags behind the panel ----------
+  /**
+   * Tags (sprites drawn over everything: name tags, scores on a podium) hide while the floating panel, or a HeadTag / HudCard (the head-locked
+   * captions and score cards, `userData.hud`), is between them and the eye. A quad layer is composited by the headset, so a tag can't be
+   * depth-tested against it, and text ran over the panel's tabs and buttons (and a far player's name through a HUD card). A tag counts as
+   * behind if the line from the eye to its middle crosses the occluder (with its own size and a little spare). The HUD's own sprites are never
+   * hidden. Runs every frame unless `new RoomKit({ hideTagsBehindPanel: false })`; the scene is re-scanned for tags every 30 frames.
+   */
+  hideTagsBehindPanel() {
+    const hid = (this._tagsHid ??= new Set()), panel = this.panel?.visible ? this.panel : null;
+    if ((this._tagScan = (this._tagScan ?? 0) - 1) <= 0 || !this._tags) {
+      this._tagScan = 30; this._tags = []; this._huds = [];
+      this.scene.traverse(o => { if (o.userData?.hud) this._huds.push(o); else if (o.isSprite && o.material?.depthTest === false) this._tags.push(o); });
+    }
+    const cam = this.renderer.xr.getCamera(), head = cam.getWorldPosition(this._hv ??= new THREE.Vector3());
+    const occ = this._occ ??= [];
+    occ.length = 0;
+    const V = (i) => (this._ov ??= [])[i] ??= new THREE.Vector3();
+    let vi = 0;
+    if (panel) {
+      const q = panel.quaternion, sc = panel.scale.x, c = this.o.panelCanvas;
+      occ.push({ P: panel.position, n: V(vi++).set(0, 0, 1).applyQuaternion(q), r: V(vi++).set(1, 0, 0).applyQuaternion(q), u: V(vi++).set(0, 1, 0).applyQuaternion(q), w: PANEL_H * (c ? c.width / c.height : 1) * sc, h: PANEL_H * sc, pad: 0.04 });
+    }
+    for (const o of this._huds) {   // head-locked cards face the eye: their plane is across the line of sight
+      if (!o.visible || !o.parent || o.material?.visible === false) continue;
+      const e = o.matrixWorld.elements, P = V(vi++).set(e[12], e[13], e[14]), n = V(vi++).copy(P).sub(head), d = n.length();
+      if (d < 0.1) continue;
+      n.divideScalar(d);
+      const r = V(vi++).set(0, 1, 0).cross(n).normalize(), u = V(vi++).copy(n).cross(r);
+      occ.push({ P, n, r, u, w: Math.hypot(e[0], e[1], e[2]), h: Math.hypot(e[4], e[5], e[6]), pad: 0.01 });
+    }
+    const s = this._ts ??= new THREE.Vector3(), d = this._td ??= new THREE.Vector3(), l = this._tl ??= new THREE.Vector3();
+    for (const t of this._tags) {
+      let behind = false;
+      if (occ.length && t.visible && t.parent) {
+        s.setFromMatrixPosition(t.matrixWorld); d.copy(s).sub(head);
+        const e = t.matrixWorld.elements, tw = Math.hypot(e[0], e[1], e[2]) / 2, th = Math.hypot(e[4], e[5], e[6]) / 2;
+        for (const o of occ) {
+          const dP = (o.P.x - head.x) * o.n.x + (o.P.y - head.y) * o.n.y + (o.P.z - head.z) * o.n.z, den = d.dot(o.n), k = Math.abs(den) > 1e-4 ? dP / den : -1;
+          if (!(k > 0 && k < 0.98)) continue;   // the occluder's plane is crossed between the eye and the tag
+          l.copy(d).multiplyScalar(k).add(head).sub(o.P);
+          if (Math.abs(l.dot(o.r)) < o.w / 2 + tw * k * 1.5 * 0.7 + o.pad && Math.abs(l.dot(o.u)) < o.h / 2 + th * k * 1.5 * 0.7 + o.pad) { behind = true; break; }
+        }
+      }
+      if (behind) { if (t.material.visible) { t.material.visible = false; hid.add(t); } }
+      else if (hid.has(t)) { t.material.visible = true; hid.delete(t); }
+    }
+    for (const t of hid) if (!t.parent) { t.material.visible = true; hid.delete(t); }
+  }
+
   clearMarkers() { for (const m of this.markers) this.scene.remove(m); this.markers = []; }
   /** Where hand i points at the floor: the index fingertip, or the controller grip. */
   pointer(i) {

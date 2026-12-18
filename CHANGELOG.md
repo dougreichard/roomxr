@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.0
+
+Five pieces every VR game ends up writing, moved in from a game: a HUD that stays with you, a wrist card, buttons in the room, and name tags that keep out from behind the panel. 0.x: a minor version may change behaviour; the one change is below, with its opt-out.
+
+### Added
+
+- **`HeadTag`, `vitals(kit)`, `HudCard`** (`roomxr/headtag`; docs/hud.md): a caption, a vitals line (a status arc ahead of you, 11 degrees below eye level) and a multi-line card kept at a fixed apparent size in front of the wearer. `HeadTag` extends `TextTag` and wraps long text to up to three lines at that size before it shrinks; both place themselves as they are drawn, so wherever they were added does not matter. Options for distance, angles, size, colours; `{ follow }` shares one anchor. They carry `userData.hud`.
+- **`Follow`** (`roomxr/follow`, next to `followHead`, which is unchanged): the lazy gaze-follow they share, now a public class: it waits until you look well away, glides over, and never lags more than `slack` degrees.
+- **`WristCard`, `drawWristCard`, `WRIST`** (`roomxr/wristcard`): a card on the forearm of either wrist, readable at arm's length: an action line that wraps to three lines and steps its type down before it would cut one (no ellipsis), a clock, the round, the scores best first with yours marked. Rides up the arm from a tracked hand's wrist joint or a controller's grip, facing the wearer. `hand` (or a function), `width`, `font`, `you`; `auto: false` lets a game drive `update(show)` and use its result to show something else when the wrist isn't tracked. Fits next to `WristButton`.
+- **`kit.addWorldButton(mesh, { press, size })`, `kit.hitWorldButton(i)`, `kit.pokeWorldButtons()`**: a mesh in the scene pressed by a ray select (pinch or trigger) or a fingertip poke through its face. `addWorldButton` returns its remover. The panel still wins a ray that hits both. The poke check runs every frame by itself (nothing to do when no buttons exist).
+- **`kit.hideTagsBehindPanel()`**: the mechanism for the change below, callable from your own loop.
+- `tagFont()` in `label.js` (the family `setTagFont` set), used by the HUD pieces.
+- `examples/hud.html`.
+
+### Changed
+
+- **Name tags now hide while the panel, a `HeadTag` or a `HudCard` is between them and the eye.** On by default, because a quad layer can't be depth-tested and every game that has name tags and the panel hit text running over the panel's buttons; the cost is a scene scan every 30 frames and a few vector operations per tag per frame. A sprite with `depthTest: false` that you want visible through the panel can't opt out one by one; turn the whole thing off with `new RoomKit({ hideTagsBehindPanel: false })`.
+- `RoomKit.onSelect` looks at world buttons after the panel and before floor-tape marking. Nothing changes unless you added a world button.
+
 ## 0.2.1
 
 Fixes, and three small options.

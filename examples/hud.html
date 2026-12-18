@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roomxr: a HUD that stays with you</title>
+<style>
+  body { margin: 0; font: 18px/1.5 system-ui, sans-serif; background: #141a26; color: #e8ecf4; display: grid; place-items: center; min-height: 100vh; }
+  main { max-width: 36rem; padding: 2rem; }
+  button { font: inherit; font-weight: 700; padding: .8rem 1.4rem; border: 0; border-radius: .6rem; background: #ffd27a; color: #141a26; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+</style>
+<script type="importmap">{ "imports": { "three": "/node_modules/three/build/three.module.js", "three/addons/": "/node_modules/three/examples/jsm/" } }</script>
+</head>
+<body>
+<main>
+  <h1>A HUD that stays with you</h1>
+  <p>A caption and a vitals line that follow your gaze lazily at a fixed size, a score card off to one side, a card on your left wrist
+  (turn the wrist toward you) and a Ready button in the room that a pointing ray or a fingertip presses.</p>
+  <p><button id="go" disabled>Checking for VR…</button></p>
+  <p>No headset? <a href="?peek=1">Peek mode</a> draws the scene from a still head.</p>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { RoomKit, TextTag, HeadTag, HudCard, WristCard, vitals, tagMinSize } from '../src/index.js';
+
+const qs = new URLSearchParams(location.search), peek = qs.has('peek');
+const nums = (k, d) => (qs.get(k) ?? d).split(',').map(Number);
+const kit = new RoomKit({ models: '/examples/xrprofiles' });   // (hideTagsBehindPanel is on by default)
+tagMinSize(0.046);
+
+async function enter() {
+  await kit.start(peek ? { peek: { head: nums('head', '0,1.6,0.8'), look: nums('look', '0,-12'), eye: nums('eye', '0,0') } } : { frameRate: 90 });
+  kit.placeQuick(null);
+
+  // Head-anchored: the caption (what to do), the vitals (always in view), a card off to the right.
+  const caption = new HeadTag(kit, { below: 24 }); // 1.3 m ahead, 24 degrees below the line of sight (the vitals are at 11); wraps to three lines
+  const vit = vitals(kit);                          // 11 degrees below eye level
+  const score = new HudCard(kit, { side: -20 });    // 20 degrees to the right
+  kit.scene.add(caption, vit, score);               // (where they are added doesn't matter: they place themselves as they are drawn)
+  caption.set('Press Ready when everyone has found their spot on the floor');
+  vit.set('Lives 3   Time 2:10', '#fff4e0');
+  score.set('Round 2 of 5', [{ text: 'You 12', hex: '#7fe3a8' }, { text: 'Gizmo 9' }, { text: 'Sprocket 7' }]);
+
+  // The wrist card: the action line, the clock, the round and the scores.
+  const watch = new WristCard(kit, { hand: 'left' });   // hand: 'right' (or a function) for the other wrist
+  let left = 130;
+
+  // A button in the room: a ray select or a fingertip poke.
+  const ready = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.2), new THREE.MeshBasicMaterial({ color: 0x3fa468 }));
+  ready.position.set(0, 1.3, -1.6);
+  const label = new TextTag({ height: 0.1 }); label.set('Ready'); label.position.set(0, 0, 0.01); ready.add(label);
+  kit.court.add(ready);
+  let readied = 0;
+  kit.addWorldButton(ready, { size: [0.5, 0.2], press: () => { readied++; ready.material.color.set(0x2f7a4d); caption.set(`Ready pressed ${readied}x: nice`); } });
+
+  let t = 0;
+  kit.onFrame((dt) => {
+    t += dt; left = Math.max(0, 130 - t);
+    watch.set({ text: 'Dodge, duck, or grab the powder before it falls', round: 'Round 2 of 5', left: Math.ceil(left), scores: [{ name: 'Gizmo', score: 9 }, { name: 'Doug', score: 12, me: true }] });
+  });
+  window.demo = { kit, caption, vit, score, watch, ready };
+}
+
+const go = document.getElementById('go');
+if (peek) enter();
+else RoomKit.supported().then(kind => {
+  go.disabled = !kind;
+  go.textContent = kind ? 'Enter VR' : 'This browser has no WebXR';
+  go.onclick = () => enter().catch(e => alert(e.message));
+});
+</script>
+</body>
+</html>

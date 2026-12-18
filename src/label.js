@@ -13,6 +13,8 @@ import * as THREE from 'three';
 let FONT = 'system-ui, sans-serif';
 /** e.g. setTagFont('"Atkinson Hyperlegible", system-ui, sans-serif'). */
 export function setTagFont(family) { FONT = family; }
+/** The font family tags are drawn in now (see setTagFont); HeadTag and HudCard use it too. */
+export function tagFont() { return FONT; }
 const PX = 88, H = 128, PAD = 36, R = 40;   // text size, canvas height, side padding, corner radius
 
 let TAG_K = 1;

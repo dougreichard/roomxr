@@ -2,9 +2,12 @@
 import * as THREE from 'three';
 import { HandSystem } from '../src/handsys.js';
 
-export function stubDom() {
-  const g = { measureText: () => ({ width: 40 }), clearRect() {}, beginPath() {}, roundRect() {}, fill() {}, fillText() {}, set font(v) {}, set fillStyle(v) {}, set textAlign(v) {}, set textBaseline(v) {} };
+/** `char`: pixels a character is wide for measureText (default: every string is 40 px wide). Returns the context: `g.texts` lists what fillText drew. */
+export function stubDom(char = 0) {
+  const texts = [];
+  const g = { texts, measureText: (s) => ({ width: char ? String(s).length * char : 40 }), clearRect() {}, beginPath() {}, roundRect() {}, fill() {}, stroke() {}, fillText(t) { texts.push(t); }, set font(v) {}, set fillStyle(v) {}, set strokeStyle(v) {}, set lineWidth(v) {}, set textAlign(v) {}, set textBaseline(v) {} };
   globalThis.document ??= { createElement: () => ({ width: 0, height: 0, getContext: () => g }) };
+  return g;
 }
 
 /** A kit with a court, two controllers' grips and the hand system, no WebXR. */
