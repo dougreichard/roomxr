@@ -1,6 +1,6 @@
 {
   "name": "roomxr",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Shared-room WebXR for three.js: several headsets in one real room on one court, hands on every controller that hold things, other players drawn with their hands, a results podium, positional sound, a HUD that stays in front of the wearer and a card on the wrist, buttons in the room, avatars that move like their wearers, sharp panels on Meta Quest.",
   "keywords": [
     "webxr",

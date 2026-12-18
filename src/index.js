@@ -1,5 +1,5 @@
 // roomxr: shared-room WebXR for three.js.
-export { RoomKit } from './kit.js';
+export { RoomKit, FLOOR_FIX_MAX } from './kit.js';
 export { Actions, gestures, palmNormal } from './actions.js';
 export { WristButton } from './wrist.js';
 export { WristCard, drawWristCard, WRIST } from './wristcard.js';

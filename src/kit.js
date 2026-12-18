@@ -20,6 +20,7 @@ import { SpatialAudio } from './spatial.js';
 
 const PANEL_H = 0.62;   // panel height in metres
 const PANEL_DIST = 0.75;   // how far ahead of your eyes it floats
+const DOCK_SLACK = 0.7;   // radians a docked panel may fall behind your turning before it moves again (see placePanel)
 
 /** A w x h arc of a cylinder of radius r, facing +z, its middle at the origin and its axis r ahead on +z. */
 function arcGeometry(w, h, r, segs = 32) {
@@ -38,6 +39,9 @@ function arcGeometry(w, h, r, segs = 32) {
 
 /** How far (as a share of the panel's height, about 4 cm) a pinch must travel to scroll instead of press. */
 const DRAG_SLOP = 0.065;
+
+/** The most a floor fix moves the floor (metres): further than this, the touch wasn't on the floor. */
+export const FLOOR_FIX_MAX = 0.75;
 
 export class RoomKit {
   /**
@@ -164,7 +168,10 @@ export class RoomKit {
     const hz = o.frameRate ?? Number(this.load('hz'));
     if (!peek && hz) this.setFrameRate(hz);
     const seat = o.seated ?? Number(this.load('seat'));
-    if (!peek && seat > 0) { this.seatWant = seat; this.syncSeat(); }
+    if (!peek && seat > 0) this.seatWant = seat;
+    const floorFix = o.floorFix ?? Number(this.load('floorfix'));
+    if (!peek && floorFix) this.floorFix = floorFix;
+    if (!peek) this.syncSeat();
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.4));
     const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(2, 5, 1); scene.add(sun);
@@ -277,7 +284,7 @@ export class RoomKit {
       this.vignette?.dispose(); this.vignette = null;
       this.courtAnchor?.dispose(); this.courtAnchor = null; this.tapesAside = null; this.holds = 0;
       this.planes?.dispose(); this.planes = null; this.table = null;
-      this.floorSpace = null; this.seatLift = 0;
+      this.floorSpace = null; this.seatLift = 0; this.spaceY = 0; this.floorFixing = false;
       this.quad = this.quadBase = this.boundedSpace = this.bounds = null; this.quadOn = false; this.layered = false; this.boundsTries = 0;
       this.onEnd?.();
     });
@@ -335,17 +342,72 @@ export class RoomKit {
     return this.seatWant;
   }
 
-  /** Apply the seated wish if it applies now: always in VR, in passthrough only while `seatable`. */
+  /** Apply the seated wish if it applies now (always in VR, in passthrough only while `seatable`), and the floor fix (always). */
   syncSeat() {
     const xr = this.renderer?.xr;
     if (!xr?.isPresenting || !this.session) return;
     // On floor tapes only a seatable game (a cockpit, a table) lifts you: the others share the real floor.
     const lift = this.seatWant && (this.seatable || (!this.ar && this.align?.mode !== 'marks')) ? this.seatWant : 0;
-    if (lift === (this.seatLift || 0)) return;
+    const y = lift - (this.floorFix || 0);   // the view goes up by the seated lift, and down to the real floor (floorFix)
+    if (lift === (this.seatLift || 0) && y === (this.spaceY || 0)) return;
     this.floorSpace ??= xr.getReferenceSpace();
-    this.seatLift = lift;
-    xr.setReferenceSpace(lift ? this.floorSpace.getOffsetReferenceSpace(new XRRigidTransform({ x: 0, y: -lift, z: 0 })) : this.floorSpace);
+    this.seatLift = lift; this.spaceY = y;
+    xr.setReferenceSpace(y ? this.floorSpace.getOffsetReferenceSpace(new XRRigidTransform({ x: 0, y: -y, z: 0 })) : this.floorSpace);
     if (this.quad) this.quad.space = xr.getReferenceSpace();
+  }
+
+  /**
+   * Floor fix: the headset's idea of the floor can be off (a Quest's boundary set up on another day, or while sitting), and then
+   * everything on the floor sinks below the real one or floats above it, which in passthrough you can see. startFloorFix() makes
+   * the next trigger pull or pinch (not on the panel) measure the real floor where the controller or fingertip touches it, and
+   * moves the view so that is height 0. Remembered on this headset; setFloorFix(0) goes back to the headset's floor.
+   * While it waits, `floorFixing` is true and `floorNote` says what to do (onAlignChange is called when either changes).
+   */
+  startFloorFix() {
+    this.floorFixing = true;
+    this.floorNote = 'Touch the floor with a controller or a fingertip, then pull the trigger or pinch.';
+    this.onAlignChange?.();
+  }
+  /** Stop waiting for a floor touch. */
+  cancelFloorFix() { this.floorFixing = false; this.floorNote = ''; this.onAlignChange?.(); }
+  /**
+   * How far the real floor is above the headset's floor, in metres (negative: below), kept within FLOOR_FIX_MAX.
+   * @param {number} m
+   * @param {boolean} [remember] keep it on this headset for next time (default true)
+   */
+  setFloorFix(m, remember = true) {
+    m = Math.max(-FLOOR_FIX_MAX, Math.min(FLOOR_FIX_MAX, Number(m) || 0));
+    this.floorFix = Math.abs(m) < 0.005 ? 0 : m;
+    if (remember) this.save('floorfix', this.floorFix ? this.floorFix.toFixed(3) : null);
+    this.syncSeat();
+    return this.floorFix;
+  }
+  /** The lowest point of hand i now, in world coordinates: a tracked fingertip, else the bottom of the controller. */
+  touchLow(i) {
+    const tip = this.handObjs?.[i]?.joints?.['index-finger-tip'];
+    if (this.hands?.[i]?.src?.hand && tip && tip.visible !== false) return tip.getWorldPosition(new THREE.Vector3()).y - 0.008;   // the joint is in the pad
+    const m = this.ctlModels?.[i];
+    if (m) { const b = new THREE.Box3().setFromObject(m); if (!b.isEmpty()) return b.min.y; }   // the model's lowest point, however it's held
+    const g = this.grips?.[i];
+    return g ? g.getWorldPosition(new THREE.Vector3()).y - 0.05 : null;   // no model yet: the grip sits about 5 cm above the controller's bottom
+  }
+  /** A select while startFloorFix() waits: measure the floor at hand i. True if it took. */
+  floorTouch(i) {
+    const y = this.touchLow(i);
+    if (y == null) return false;
+    const off = y - (this.seatLift || 0);   // the touch's height above the floor in use now, the seated lift aside
+    if (Math.abs((this.floorFix || 0) + off) > FLOOR_FIX_MAX) {
+      this.floorNote = `That was ${Math.round(Math.abs(off) * 100)} cm ${off > 0 ? 'above' : 'below'} the floor the game uses: touch the floor itself, then pull the trigger or pinch.`;
+      this.onAlignChange?.();
+      return false;
+    }
+    this.floorFixing = false;
+    const was = this.floorFix || 0, now = this.setFloorFix(was + off);
+    const cm = Math.round(Math.abs(now) * 100);
+    this.floorNote = !now ? 'The floor is where the headset had it.' : `Floor fixed: the real floor is ${cm} cm ${now > 0 ? 'above' : 'below'} the headset's.`;
+    this.pulse?.(i);
+    this.onAlignChange?.();
+    return true;
   }
 
   /** Snap-turn size in degrees (30, 45 or 90), remembered: offer it beside comfort. */
@@ -462,7 +524,16 @@ export class RoomKit {
     if (!this.panelOpen) return;
     const { head, fwd } = this.headFlat(), dock = this.panelDock || 0;
     const dir = dock ? fwd.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), dock) : fwd;
-    const want = head.clone().addScaledVector(dir, dock ? this.o.panelDockDist ?? 1 : PANEL_DIST); want.y = head.y - (dock ? this.o.panelDockDrop ?? 0.22 : 0.15);
+    const dist = dock ? this.o.panelDockDist ?? 1 : PANEL_DIST;
+    const want = head.clone().addScaledVector(dir, dist); want.y = head.y - (dock ? this.o.panelDockDrop ?? 0.22 : 0.15);
+    if (dock) {
+      // Docked, it stays put in the room so you can turn to read it or aim at it; it only moves again once you have turned
+      // well away from it (more than DOCK_SLACK past the dock angle) or walked off, or the dock angle changes.
+      const to = this._dockAt ? this._dockAt.clone().sub(head).setY(0) : null;
+      const off = to ? Math.abs(Math.atan2(fwd.x * to.z - fwd.z * to.x, fwd.x * to.x + fwd.z * to.z)) : Infinity;
+      if (snap || this._dockFor !== dock || off > Math.abs(dock) + DOCK_SLACK || Math.abs(to.length() - dist) > 0.5) { this._dockAt = want.clone(); this._dockFor = dock; }
+      want.x = this._dockAt.x; want.z = this._dockAt.z;
+    } else this._dockAt = null;
     if (snap || this.panel.position.distanceTo(want) > 0.6) this.panel.position.copy(want);
     else this.panel.position.lerp(want, Math.min(1, dt * (dock ? 2.5 : 1.5)));
     this.panel.lookAt(head.x, this.panel.position.y, head.z);
@@ -505,6 +576,7 @@ export class RoomKit {
   onSelect(i) {
     const hit = this.hitPanel(i);
     if (hit?.uv) { this.o.onPanelClick?.(hit.uv.x, hit.uv.y); return; }
+    if (this.floorFixing) { this.floorTouch(i); return; }
     const b = this.hitWorldButton(i);
     if (b) { b.userData.press?.(i); this.pulse?.(i, 0.5, 60); return; }
     if (this.align.mode === 'marks' && this.align.step > 0) {
@@ -825,7 +897,7 @@ export class RoomKit {
   /** The wearer recentred: read the boundary again; quick setup places the court in front of them again (a few
    *  frames later, once the head pose is in the new space). Floor tapes keep their anchor and need nothing. */
   recentered() {
-    this.bounds = null; this.boundsTries = 0;
+    this.bounds = null; this.boundsTries = 0; this._dockAt = null;   // a docked panel finds its spot again
     if (this.align.mode !== 'quick') return;
     let n = 0; const off = this.onFrame(() => { if (++n < 3) return; off(); this.place('recenter'); this.onAlignChange?.(); });
   }

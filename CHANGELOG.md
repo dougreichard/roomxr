@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1
+
+Found on a Quest 3 in passthrough: the court sat well below the real floor, and the docked panel hung off to the side wherever you looked.
+
+### Added
+- Floor fix: kit.startFloorFix() makes the next trigger pull or pinch (off the panel) measure the real floor where a controller's bottom or a fingertip touches it, and moves the view so that is height 0, in VR and passthrough, together with the seated lift. kit.floorFixing and kit.floorNote say what is happening; kit.setFloorFix(m) sets it, setFloorFix(0) goes back to the headset's floor, cancelFloorFix() stops waiting. Remembered on the headset like the seated lift; start({ floorFix }) overrides it. A touch more than FLOOR_FIX_MAX (0.75 m) from the floor is refused.
+- kit.touchLow(i): the lowest point of a hand now (a fingertip, the controller model's bottom, or the grip less 5 cm).
+
+### Fixed
+- A docked panel (kit.panelDock) followed your head, so it stayed off to the side however you turned and you could not face it. It now stays put in the room while it is within about 75 degrees of where you look, so you can turn to read it and aim at it, and moves again only once you turn well away, walk off, change panelDock, or recenter.
+
 ## 0.3.0
 
 Five pieces every VR game ends up writing, moved in from a game: a HUD that stays with you, a wrist card, buttons in the room, and name tags that keep out from behind the panel. 0.x: a minor version may change behaviour; the one change is below, with its opt-out.
