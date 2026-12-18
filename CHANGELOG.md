@@ -21,6 +21,8 @@ Five pieces every VR game ends up writing, moved in from a game: a HUD that stay
 
 ## 0.2.1
 
+Tagged on GitHub only, never published to npm: every fix here ships in 0.3.0.
+
 Fixes, and three small options.
 
 - **Leaks fixed.** `HandRig.dispose()` frees each hand's bone texture (`skeleton.dispose()`), so every hand that came and went (a controller hand, another player's figure) no longer left one in GPU memory. A `Presence` figure that goes (`remove`, `keep`, `dispose`) now lets go of what its hands held through the held table's `dispose(obj)`, as a hand change already did.
